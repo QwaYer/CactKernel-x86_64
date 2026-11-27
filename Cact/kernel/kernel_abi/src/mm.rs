@@ -209,11 +209,11 @@ pub extern "C" fn pf_print_stats() {
 
 // ---- fault/page_fault_map.rs (re-exported through fault::page_fault) ----
 #[no_mangle]
-pub extern "C" fn vmm_map_demand(pd: *mut u64, virtual_addr: u64, size: u32, flags: i32) -> i32 {
+pub extern "C" fn vmm_map_demand(pd: *mut u64, virtual_addr: u64, size: u64, flags: i32) -> i32 {
     cact_mm::fault::page_fault::vmm_map_demand(pd, virtual_addr, size, flags)
 }
 #[no_mangle]
-pub extern "C" fn vmm_map_zero(pd: *mut u64, virtual_addr: u64, size: u32, flags: i32) -> i32 {
+pub extern "C" fn vmm_map_zero(pd: *mut u64, virtual_addr: u64, size: u64, flags: i32) -> i32 {
     cact_mm::fault::page_fault::vmm_map_zero(pd, virtual_addr, size, flags)
 }
 #[no_mangle]
@@ -313,19 +313,19 @@ pub extern "C" fn mmap_table_init(tbl: *mut MmapTable) {
     cact_mm::vmm::mmap::mmap_table_init(tbl)
 }
 #[no_mangle]
-pub extern "C" fn mmap_find_region(tbl: *mut MmapTable, addr: u32) -> *mut MmapRegion {
+pub extern "C" fn mmap_find_region(tbl: *mut MmapTable, addr: u64) -> *mut MmapRegion {
     cact_mm::vmm::mmap::mmap_find_region(tbl, addr)
 }
 #[no_mangle]
-pub extern "C" fn do_mmap(pd: *mut u64, tbl: *mut MmapTable, hint: u32, length: u32, prot: i32, flags: i32, fd: i32, offset: u32) -> *mut u8 {
+pub extern "C" fn do_mmap(pd: *mut u64, tbl: *mut MmapTable, hint: u64, length: u64, prot: i32, flags: i32, fd: i32, offset: u64) -> *mut u8 {
     cact_mm::vmm::mmap::do_mmap(pd, tbl, hint, length, prot, flags, fd, offset)
 }
 #[no_mangle]
-pub extern "C" fn do_munmap(pd: *mut u64, tbl: *mut MmapTable, addr: u32, length: u32) -> i32 {
+pub extern "C" fn do_munmap(pd: *mut u64, tbl: *mut MmapTable, addr: u64, length: u64) -> i32 {
     cact_mm::vmm::mmap::do_munmap(pd, tbl, addr, length)
 }
 #[no_mangle]
-pub extern "C" fn do_mprotect(pd: *mut u64, tbl: *mut MmapTable, addr: u32, length: u32, prot: i32, brk_start: u64, brk_end: u64) -> i32 {
+pub extern "C" fn do_mprotect(pd: *mut u64, tbl: *mut MmapTable, addr: u64, length: u64, prot: i32, brk_start: u64, brk_end: u64) -> i32 {
     cact_mm::vmm::mmap::do_mprotect(pd, tbl, addr, length, prot, brk_start, brk_end)
 }
 #[no_mangle]

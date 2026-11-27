@@ -50,7 +50,8 @@ static G_STORE_FAIL: AtomicU32 = AtomicU32::new(0);
 static G_LOADS: AtomicU32 = AtomicU32::new(0);
 static G_WRITEBACKS: AtomicU32 = AtomicU32::new(0);
 /// Clock hand for the writeback scan (see [`zswap_writeback_one`]).
-static G_WB_CLOCK: AtomicU32 = AtomicU32::new(USER_SPACE_START);
+static G_WB_SEG: AtomicU32 = AtomicU32::new(0);
+static G_WB_CLOCK: AtomicU64 = AtomicU64::new(USER_SPACE_START as u64);
 /// Scratch frame reserved for writeback (see [`zswap_writeback_one`]).
 ///
 /// Writeback decompresses a pooled page into a frame before handing it to the
@@ -178,66 +179,66 @@ fn zswap_writeback_one(pd: *mut u64) -> bool {
         return false;
     }
 
+    let mut seg = G_WB_SEG.load(Ordering::Relaxed);
     let mut va = G_WB_CLOCK.load(Ordering::Relaxed);
-    if !(USER_SPACE_START..USER_STACK_TOP).contains(&va) {
-        va = USER_SPACE_START;
-    }
     let max_iter: u32 = 2 * 1024 * 992;
     let mut it: u32 = 0;
+    let mut result = false;
     while it < max_iter {
         it += 1;
-        // `pd` is the caller's live page map; the walk only reads it.
-        let w = crate::vmm::paging::walk(pd, va as u64, false, false);
-        if !w.pte_entry.is_null() {
-            let entry = w.pte_entry as *mut AtomicU64;
-            // `entry` points at one live atomic PTE.
-            let pte = ptr::as_ref(entry).load(Ordering::Acquire);
-            if swap_pte::in_zswap(pte) {
-                let handle = swap_pte::decode(pte);
-                // Use the frame reserved at enable, not `kalloc`: writeback runs
-                // inside eviction, where the PMM is empty and its reclaim is
-                // suppressed, so `kalloc` would always fail (see `G_WB_FRAME`).
-                // `G_WB_FRAME` is set once under `G_INIT_LOCK` before any
-                // writeback can run, and is never freed.
-                let frame = G_WB_FRAME.get();
-                if frame.is_null() {
-                    return false;
-                }
-                if !pool_load_keep(p, handle, frame) {
-                    return false;
-                }
-                let mut slot: u32 = 0;
-                let frame_phys = crate::vmm::paging::v2p(frame);
-                // `frame_phys` is the reserved frame's live address and `slot` a
-                // live local.
-                if crate::fault::swap::swap_out_page(frame_phys, &mut slot) != 0 {
-                    // Nowhere to put it: leave the pool entry (and the PTE) as
-                    // they were — nothing has been freed yet.
-                    return false;
-                }
-                // `p` is the live pool and `handle` is a live entry.
-                zpool_free(p, handle);
+        // The next candidate address: the low range, then the mmap window's
+        // regions (see `swap::clock_next`) — never a linear sweep of 96 TiB.
+        let cand = crate::fault::swap::clock_next(&mut seg, &mut va);
 
-                let new_pte = swap_pte::encode_device(slot)
-                    | (pte & ((PAGE_RW | PAGE_USER) as u64));
-                // `entry` points at one live atomic PTE.
-                ptr::as_ref(entry).store(new_pte, Ordering::Release);
-                flush_tlb(va as u64);
-                G_WRITEBACKS.fetch_add(1, Ordering::Relaxed);
-                let next = va + PAGE_SIZE;
-                G_WB_CLOCK.store(
-                    if next >= USER_STACK_TOP { USER_SPACE_START } else { next },
-                    Ordering::Relaxed,
-                );
-                return true;
-            }
+        // `pd` is the caller's live page map; the walk only reads it.
+        let w = crate::vmm::paging::walk(pd, cand, false, false);
+        if w.pte_entry.is_null() {
+            continue;
         }
-        va += PAGE_SIZE;
-        if va >= USER_STACK_TOP {
-            va = USER_SPACE_START;
+        let entry = w.pte_entry as *mut AtomicU64;
+        // `entry` points at one live atomic PTE.
+        let pte = ptr::as_ref(entry).load(Ordering::Acquire);
+        if !swap_pte::in_zswap(pte) {
+            continue;
         }
+        let handle = swap_pte::decode(pte);
+        // Use the frame reserved at enable, not `kalloc`: writeback runs inside
+        // eviction, where the PMM is empty and its reclaim is suppressed, so
+        // `kalloc` would always fail (see `G_WB_FRAME`).  `G_WB_FRAME` is set
+        // once under `G_INIT_LOCK` before any writeback can run, and is never
+        // freed.
+        let frame = G_WB_FRAME.get();
+        if frame.is_null() {
+            break;
+        }
+        if !pool_load_keep(p, handle, frame) {
+            break;
+        }
+        let mut slot: u32 = 0;
+        let frame_phys = crate::vmm::paging::v2p(frame);
+        // `frame_phys` is the reserved frame's live address and `slot` a live
+        // local.
+        if crate::fault::swap::swap_out_page(frame_phys, &mut slot) != 0 {
+            // Nowhere to put it: leave the pool entry (and the PTE) as they were
+            // — nothing has been freed yet.
+            break;
+        }
+        // `p` is the live pool and `handle` is a live entry.
+        zpool_free(p, handle);
+
+        let new_pte = swap_pte::encode_device(slot)
+            | (pte & ((PAGE_RW | PAGE_USER) as u64));
+        // `entry` points at one live atomic PTE.
+        ptr::as_ref(entry).store(new_pte, Ordering::Release);
+        flush_tlb(cand);
+        G_WRITEBACKS.fetch_add(1, Ordering::Relaxed);
+        result = true;
+        break;
     }
-    false
+    // Persist the clock hand's best-effort position (see `swap::clock_next`).
+    G_WB_SEG.store(seg, Ordering::Relaxed);
+    G_WB_CLOCK.store(va, Ordering::Relaxed);
+    result
 }
 
 /// Try to make room in a full pool by migrating one pooled page of `pd` to the

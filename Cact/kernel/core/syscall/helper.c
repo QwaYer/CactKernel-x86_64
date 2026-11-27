@@ -24,7 +24,7 @@ int alloc_fd(vfs_node_t *node) {
 
 // Would a signal frame at `rsp` fit inside one page and in the user window?
 static int frame_fits(uint64_t rsp) {
-    if (rsp < USER_SPACE_START || rsp >= KERNEL_BASE) return 0;
+    if (!user_addr_ok(rsp)) return 0;
     uint64_t page_off = rsp & 0xFFFu;
     return page_off + sizeof(signal_frame_t) <= PAGE_SIZE;
 }
@@ -53,7 +53,7 @@ void deliver_pending_signal(struct task_struct *t, struct syscall_frame *regs) {
         if (!(deliverable & mask)) continue;
         uint64_t handler = t->proc->signal_handlers[bit];
         if (handler <= SIG_IGN) continue;
-        if (handler < USER_SPACE_START || handler >= KERNEL_BASE) continue;
+        if (!user_addr_ok(handler)) continue;
 
         uint64_t new_rsp = 0;
         int on_alt = 0;

@@ -133,7 +133,7 @@ extern "C" {
     pub fn read_vfs(node: *mut c_void, off: u64, size: u32, buf: *mut u8) -> i32;
     pub fn vfs_mmap_resolve(
         fd: i32,
-        off: u32,
+        off: u64,
         len: u32,
         backing_out: *mut i32,
         obj_off_out: *mut u32,

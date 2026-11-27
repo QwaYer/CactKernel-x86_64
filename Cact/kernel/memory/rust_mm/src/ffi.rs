@@ -118,6 +118,15 @@ pub const USER_SPACE_START: u32 = 0x08000000;
 pub const USER_HEAP_START: u32 = 0x08000000;
 pub const USER_HEAP_LIMIT: u32 = 0x80000000;
 
+/// True when `va` is a user virtual address: the low range
+/// `[USER_SPACE_START, USER_STACK_TOP)`, or the mmap window
+/// `[MMAP_BASE, MMAP_LIMIT)` above 4 GiB — never the kernel's MMIO window in
+/// between.
+pub fn user_va_ok(va: u64) -> bool {
+    (va >= USER_SPACE_START as u64 && va < USER_STACK_TOP as u64)
+        || (va >= MMAP_BASE && va < MMAP_LIMIT)
+}
+
 pub const PROT_NONE: i32 = 0x0;
 pub const PROT_READ: i32 = 0x1;
 pub const PROT_WRITE: i32 = 0x2;
@@ -132,9 +141,13 @@ pub const MAP_ANON: i32 = 0x20;
 /// failed mapping silently looked like a success and the caller used the bogus
 /// pointer (or blitted into unmapped memory).
 pub const MAP_FAILED: usize = usize::MAX;
-pub const MMAP_BASE: u32 = 0x80000000;
-pub const MMAP_LIMIT: u32 = 0xBF000000;
+pub const MMAP_BASE: u64 = 0x1_0000_0000;      /* 4 GiB, just above the kernel MMIO window */
+pub const MMAP_LIMIT: u64 = 0x6000_0000_0000;  /* 96 TiB, the top of the mmap window */
 pub const MMAP_MAX_REGIONS: usize = 256;
+/// The user half is PML4[0..256): PML4[256] is the direct map and PML4[511] the
+/// kernel image.  A process's private page tables can therefore live under any
+/// of these entries, not only PML4[0].
+pub const USER_PML4_ENTRIES: usize = 256;
 // The shared array size must stay in step with this crate's constant.
 const _: () = assert!(MMAP_MAX_REGIONS == cact_sync::kernel_types::MMAP_MAX_REGIONS);
 
@@ -576,7 +589,7 @@ pub fn read_vfs(node: *mut VfsNode, off: u64, size: u32, buf: *mut u8) -> i32 {
 /// case do_mmap() falls back to a private copy through read().
 pub fn vfs_mmap_resolve(
     fd: i32,
-    off: u32,
+    off: u64,
     len: u32,
     backing_out: *mut i32,
     obj_off_out: *mut u32,

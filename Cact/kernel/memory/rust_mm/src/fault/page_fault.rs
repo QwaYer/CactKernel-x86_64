@@ -68,7 +68,7 @@ impl Drop for Cr3Guard {
 /// `pd` must point at a live page map that the caller owns and may mutate, and
 /// the caller must serialise page-table changes.
 pub(crate) fn ensure_private_pte(pd: *mut u64, va: u64, extra_flags: u32) -> *mut u64 {
-    if pd.is_null() || va >= USER_STACK_TOP as u64 {
+    if pd.is_null() || !user_va_ok(va) {
         return core::ptr::null_mut();
     }
     // The caller guarantees `pd` is a live page map it owns; `create` makes the

@@ -354,8 +354,7 @@ static int _self_ctl_ioctl(vfs_node_t *node, uint32_t cmd, void *arg) {
         if (copy_from_user(&a, arg, sizeof(a)) != 0) return -EFAULT;
         if (a.signum >= NSIG) return -EINVAL;
         // Reject handlers in kernel space (SIG_DFL=0 / SIG_IGN=1 allowed).
-        if (a.handler > 1 &&
-            (a.handler < USER_SPACE_START || a.handler >= KERNEL_BASE))
+        if (a.handler > 1 && !user_addr_ok(a.handler))
             return -EINVAL;
         return task_sigaction(current_task, a.signum, a.handler, a.flags, a.mask);
     }
@@ -380,9 +379,8 @@ static int _self_ctl_ioctl(vfs_node_t *node, uint32_t cmd, void *arg) {
             p->altstack_flags = onstack | CACT_SS_DISABLE;
         } else {
             if (a.size < CACT_MINSIGSTKSZ) return -EINVAL;
-            if (a.sp < USER_SPACE_START) return -EINVAL;
-            if (a.sp + a.size < a.sp) return -EINVAL;             /* overflow */
-            if (a.sp + a.size > KERNEL_BASE) return -EINVAL;      /* stays in the user window */
+            /* the whole alternate stack must lie in one user range */
+            if (!user_range_ok(a.sp, a.size)) return -EINVAL;
             p->altstack_sp    = a.sp;
             p->altstack_size  = a.size;
             p->altstack_flags = onstack;
@@ -829,10 +827,11 @@ static int _pid_maps_read(vfs_node_t *node, uint64_t off, uint32_t size,
     int p = 0;
     int rc = 0;
 
-    /* A row is under 128 bytes (a node name is at most 127), so stop while a
-     * whole row still fits rather than risk a truncated snprintf. */
+    /* A row is under 256 bytes (three 64-bit hex fields plus a node name of at
+     * most 127), so stop while a whole row still fits rather than risk a
+     * truncated snprintf. */
     #define _MAP(...) do { \
-        if (p <= (int)sizeof(tmp) - 128) \
+        if (p <= (int)sizeof(tmp) - 256) \
             p += snprintf(tmp + p, sizeof(tmp) - (size_t)p, __VA_ARGS__); \
     } while (0)
 
@@ -868,9 +867,11 @@ static int _pid_maps_read(vfs_node_t *node, uint64_t off, uint32_t size,
                     name  = pr->fds->files[r->fd]->node->name;
                     inode = pr->fds->files[r->fd]->node->inode;
                 }
-                _MAP("%08x-%08x %s %08x 00:00 %u %s\n",
-                     (unsigned)r->base, (unsigned)(r->base + r->length),
-                     perms, (unsigned)r->file_off, (unsigned)inode, name);
+                _MAP("%08llx-%08llx %s %08llx 00:00 %u %s\n",
+                     (unsigned long long)r->base,
+                     (unsigned long long)(r->base + r->length),
+                     perms, (unsigned long long)r->file_off,
+                     (unsigned)inode, name);
             }
         }
     }

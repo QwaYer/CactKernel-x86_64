@@ -32,44 +32,48 @@
 #define MMAP_MAX_REGIONS  256
 
 typedef struct mmap_region {
-    uint32_t  base;
-    uint32_t  length;
+    uint64_t  base;
+    uint64_t  length;
     uint32_t  flags;
     uint32_t  prot;
     int       fd;
-    uint32_t  file_off;
+    uint64_t  file_off;
     uint8_t   is_used;
     int       shobj;   /* memfd backing object handle for MAP_SHARED, else 0 */
 } mmap_region_t;
 
 typedef struct mmap_table {
     mmap_region_t regions[MMAP_MAX_REGIONS];
-    uint32_t      next_base;
 } mmap_table_t;
+
+/* 256 regions of 48 bytes; must match `MmapTable` in
+ * sync/src/kernel_types.rs, whose own assert pins the same size. */
+_Static_assert(sizeof(mmap_table_t) == MMAP_MAX_REGIONS * 48u,
+               "mmap_table_t must match MmapTable in kernel_types.rs");
 
 void           mmap_table_init(mmap_table_t* tbl);
 void           mmap_table_clone(mmap_table_t* src, mmap_table_t* dst,
                                 uint64_t* src_pd, uint64_t* dst_pd);
 void           mmap_table_free(mmap_table_t* tbl, uint64_t* pd);
 void*          do_mmap(uint64_t* pd, mmap_table_t* tbl,
-                       uint32_t hint, uint32_t length,
-                       int prot, int flags, int fd, uint32_t offset);
+                       uint64_t hint, uint64_t length,
+                       int prot, int flags, int fd, uint64_t offset);
 int            do_munmap(uint64_t* pd, mmap_table_t* tbl,
-                         uint32_t addr, uint32_t length);
+                         uint64_t addr, uint64_t length);
 int            do_mprotect(uint64_t* pd, mmap_table_t* tbl,
-                           uint32_t addr, uint32_t length, int prot,
+                           uint64_t addr, uint64_t length, int prot,
                            uint64_t brk_start, uint64_t brk_end);
-mmap_region_t* mmap_find_region(mmap_table_t* tbl, uint32_t addr);
+mmap_region_t* mmap_find_region(mmap_table_t* tbl, uint64_t addr);
 void           mmap_print_regions(const mmap_table_t* tbl);
 
 
 typedef struct {
-    uint32_t addr;
-    uint32_t length;
+    uint64_t addr;
+    uint64_t length;
     int      prot;
     int      flags;
     int      fd;
-    uint32_t offset;
+    uint64_t offset;
 } mmap_args_t;
 
 #endif

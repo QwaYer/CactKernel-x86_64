@@ -198,7 +198,7 @@ int           poll_file_vfs (file_t *f, uint32_t events);
 // Resolve an fd + mapping offset to a shared backing object (memfd-style
 // handle) so do_mmap() can install the object's real frames.  Implemented in
 // vfs_ops.c; consumed by rust_mm::vmm::mmap::do_mmap.
-int           vfs_mmap_resolve(int fd, uint32_t off, uint32_t len,
+int           vfs_mmap_resolve(int fd, uint64_t off, uint32_t len,
                                int *backing_out, uint32_t *obj_off_out);
 
 // Directory operations

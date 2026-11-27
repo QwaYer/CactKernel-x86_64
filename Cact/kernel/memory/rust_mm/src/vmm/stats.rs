@@ -13,7 +13,7 @@
 use crate::ffi::*;
 use crate::process::shm::shm_attached_ranges;
 use crate::vmm::mmap::mmap_find_region;
-use crate::vmm::paging::{entry_val, get_kernel_pd, p2v, PD_KERNEL_ENTRIES};
+use crate::vmm::paging::{entry_val, get_kernel_pd, p2v, KERNEL_PDPT_HI, KERNEL_PDPT_LO};
 use kernel_rust::ptr;
 
 /// Entries per page table (the module-private `TABLE_ENTRIES` in `paging`).
@@ -33,9 +33,9 @@ pub struct VmmUserStats {
 /// `Some(true)` for a file-backed mapping, `Some(false)` for an anonymous page.
 ///
 /// `tbl` may be null, which counts every page as anonymous.
-fn classify(tbl: *mut MmapTable, shm_ranges: &[(u32, u32)], va: u32) -> Option<bool> {
+fn classify(tbl: *mut MmapTable, shm_ranges: &[(u32, u32)], va: u64) -> Option<bool> {
     for &(base, end) in shm_ranges {
-        if va >= base && va < end {
+        if va >= base as u64 && va < end as u64 {
             return None;
         }
     }
@@ -54,7 +54,7 @@ fn classify(tbl: *mut MmapTable, shm_ranges: &[(u32, u32)], va: u32) -> Option<b
 /// `file_unref`).
 ///
 /// `proc` may be null, in which case no address space is inspected.
-pub fn va_is_anonymous(proc: *const ProcMeta, va: u32) -> bool {
+pub fn va_is_anonymous(proc: *const ProcMeta, va: u64) -> bool {
     let mut shm_ranges = [(0u32, 0u32); TASK_SHM_MAX];
     let n_shm = shm_attached_ranges(proc, &mut shm_ranges);
     let tbl = if proc.is_null() {
@@ -97,51 +97,64 @@ pub extern "C" fn vmm_user_stats(pd: *mut u64, proc: *const ProcMeta) -> VmmUser
         ptr::as_ref(proc).mmap_table
     };
 
-    // `pd` is a live PML4 root; `entry_val` reads its entry 0.
-    let low = entry_val(pd, 0);
-    if low & PAGE_PRESENT as u64 == 0 || low & PDE_PRIVATE as u64 == 0 {
-        // The kernel's own map, or an address space whose low half is not
-        // private — nothing here belongs to this process.
-        return out;
-    }
-    // The PML4 and its private low PDPT are both this address space's.
-    out.ptable_pages = 2;
+    // The PML4 root is this address space's own page.
+    out.ptable_pages = 1;
 
-    let pdpt = p2v(low & !0xFFF) as *const u64;
-    for i in 0..PD_KERNEL_ENTRIES as u32 {
-        // `pdpt` is this map's live low PDPT and `i` is in bounds.
-        let pd_val = entry_val(pdpt, i);
-        if pd_val & PAGE_PRESENT as u64 == 0 || pd_val & PDE_PRIVATE as u64 == 0 {
+    // The user half is PML4[0..256); PML4[256] (direct map) and PML4[511]
+    // (kernel image) are shared.  A private page table can sit under any user
+    // PML4 entry — the mmap window above 4 GiB reaches past PML4[0].
+    for p in 0..USER_PML4_ENTRIES {
+        // `pd` is a live PML4 root and `p` is in bounds.
+        let pml4_val = entry_val(pd, p as u32);
+        if pml4_val & PAGE_PRESENT as u64 == 0 || pml4_val & PDE_PRIVATE as u64 == 0 {
+            // Absent, or a shared kernel entry: nothing here is this process's.
             continue;
         }
-        if pd_val & PAGE_PS as u64 != 0 {
-            continue;
-        }
-        let pdt = p2v(pd_val & !0xFFF) as *const u64;
+        let pdpt = p2v(pml4_val & !0xFFF) as *const u64;
         out.ptable_pages += 1;
-        for j in 0..TABLE_ENTRIES as u32 {
-            // `pdt` is a live page directory and `j` is in bounds.
-            let pd_entry = entry_val(pdt, j);
-            if pd_entry & PAGE_PRESENT as u64 == 0
-                || pd_entry & PAGE_PS as u64 != 0
-                || pd_entry & PDE_PRIVATE as u64 == 0
-            {
+
+        for i in 0..TABLE_ENTRIES as u32 {
+            // Under PML4[0] the kernel's low MMIO window is shared.
+            if p == 0 && (KERNEL_PDPT_LO..KERNEL_PDPT_HI).contains(&(i as usize)) {
                 continue;
             }
-            let pt = p2v(pd_entry & !0xFFF) as *const u64;
+            // `pdpt` is this map's live PDPT and `i` is in bounds.
+            let pd_val = entry_val(pdpt, i);
+            if pd_val & PAGE_PRESENT as u64 == 0 || pd_val & PDE_PRIVATE as u64 == 0 {
+                continue;
+            }
+            if pd_val & PAGE_PS as u64 != 0 {
+                continue;
+            }
+            let pdt = p2v(pd_val & !0xFFF) as *const u64;
             out.ptable_pages += 1;
-            for k in 0..TABLE_ENTRIES as u32 {
-                // `pt` is a live page table and `k` is in bounds.
-                let pte = entry_val(pt, k);
-                if pte & PAGE_PRESENT as u64 == 0 || pte & PAGE_USER as u64 == 0 {
+            for j in 0..TABLE_ENTRIES as u32 {
+                // `pdt` is a live page directory and `j` is in bounds.
+                let pd_entry = entry_val(pdt, j);
+                if pd_entry & PAGE_PRESENT as u64 == 0
+                    || pd_entry & PAGE_PS as u64 != 0
+                    || pd_entry & PDE_PRIVATE as u64 == 0
+                {
                     continue;
                 }
-                let va = (i << 30) | (j << 21) | (k << 12);
-                // `tbl` is this process's live mmap table or null.
-                match classify(tbl, shm_ranges, va) {
-                    Some(true)  => out.file_pages += 1,
-                    Some(false) => out.anon_pages += 1,
-                    None        => {}   // shm; counted as Shmem
+                let pt = p2v(pd_entry & !0xFFF) as *const u64;
+                out.ptable_pages += 1;
+                for k in 0..TABLE_ENTRIES as u32 {
+                    // `pt` is a live page table and `k` is in bounds.
+                    let pte = entry_val(pt, k);
+                    if pte & PAGE_PRESENT as u64 == 0 || pte & PAGE_USER as u64 == 0 {
+                        continue;
+                    }
+                    let va = ((p as u64) << 39)
+                        | ((i as u64) << 30)
+                        | ((j as u64) << 21)
+                        | ((k as u64) << 12);
+                    // `tbl` is this process's live mmap table or null.
+                    match classify(tbl, shm_ranges, va) {
+                        Some(true)  => out.file_pages += 1,
+                        Some(false) => out.anon_pages += 1,
+                        None        => {}   // shm; counted as Shmem
+                    }
                 }
             }
         }

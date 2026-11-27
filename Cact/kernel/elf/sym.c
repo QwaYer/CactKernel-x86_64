@@ -19,7 +19,7 @@ const char* sym_resolve_addr(uint64_t addr, uint64_t* offset) {
     // symbol at or below the wrapped offset.  The full 64-bit address is tested
     // here, so the kernel's higher half is rejected rather than truncated into
     // the user window.
-    if (addr < USER_SPACE_START || addr >= KERNEL_BASE)
+    if (!user_addr_ok(addr))
         return 0;
 
     // Fall back to the cached main-binary symbol table (ET_EXEC/PIE)

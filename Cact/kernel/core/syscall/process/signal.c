@@ -36,7 +36,7 @@ static int sys_sigreturn_impl(struct syscall_frame* regs) {
     if (!current_task || current_task->is_kernel) return -1;
 
     uint64_t user_rsp = regs->rsp;
-    if (user_rsp < USER_SPACE_START || user_rsp >= KERNEL_BASE) return -1;
+    if (!user_addr_ok(user_rsp)) return -1;
 
     uint64_t page_off = user_rsp & 0xFFFu;
     if (page_off + sizeof(signal_frame_t) > PAGE_SIZE) return -1;

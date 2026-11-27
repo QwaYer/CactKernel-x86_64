@@ -3,15 +3,16 @@
 
 //! Copy-on-write fork of a process address space.
 //!
-//! Skips the mmap window (mmap_table_clone handles those) and shares the
-//! kernel's entries read-only.  Four-level walk: the kernel's window is the last
-//! PDPT entry of the low half and is copied by reference; everything below it is
-//! the process's own page directories and page tables.
+//! Covers the low user range (below the kernel's shared MMIO window); the mmap
+//! window above 4 GiB is rebuilt into the child by `mmap_table_clone`.  The
+//! kernel's shared entries — its low MMIO window and the whole high half — are
+//! copied by reference; everything else is the process's own page directories
+//! and page tables, made copy-on-write.
 
 use crate::ffi::*;
 use crate::pmm::{kalloc, page_ref_inc};
 use crate::safe::{zero_page, flush_tlb_all};
-use crate::vmm::paging::{p2v, v2p, PD_KERNEL_ENTRIES};
+use crate::vmm::paging::{p2v, v2p, KERNEL_PDPT_LO};
 use kernel_rust::ptr;
 
 /// Number of entries in each level.
@@ -24,12 +25,9 @@ pub extern "C" fn vmm_fork_address_space(src_pd: *mut u64, dst_pd: *mut u64) {
         return;
     }
 
-    // The mmap window lives inside one 1 GiB window; its page-directory entries
-    // are cloned by mmap_table_clone, not here.
-    let mmap_window = pdpt_index(MMAP_BASE as u64) as usize;
-    let mmap_pd_start = pd_index(MMAP_BASE as u64) as usize;
-    let mmap_pd_end = pd_index(MMAP_LIMIT as u64) as usize;
-
+    // The mmap window now lives above 4 GiB, past the low user range this loop
+    // covers, so `mmap_table_clone` builds its page tables in the child and
+    // nothing here has to be dropped for it.
     // `src_pd`/`dst_pd` are the caller's valid, distinct page maps (one
     // 512-entry table each), so these slices span exactly one map each and do not
     // overlap.
@@ -55,7 +53,7 @@ pub extern "C" fn vmm_fork_address_space(src_pd: *mut u64, dst_pd: *mut u64) {
     let dst_pdpt =
         ptr::slice_mut(p2v(dst_low & !0xFFF) as *mut u64, TABLE_ENTRIES);
 
-    for i in 0..PD_KERNEL_ENTRIES {
+    for i in 0..KERNEL_PDPT_LO {
         let src_pdpt_val = src_pdpt[i];
         if src_pdpt_val & PAGE_PRESENT as u64 == 0 || src_pdpt_val & PDE_PRIVATE as u64 == 0 {
             // Absent, or the kernel's own window (mapped with 2 MiB pages):
@@ -92,20 +90,6 @@ pub extern "C" fn vmm_fork_address_space(src_pd: *mut u64, dst_pd: *mut u64) {
             ptr::slice_mut(p2v(dst_pdpt[i] & !0xFFF) as *mut u64, TABLE_ENTRIES);
 
         for j in 0..TABLE_ENTRIES {
-            if i == mmap_window && j >= mmap_pd_start && j < mmap_pd_end {
-                // The mmap window's page-table entries are (re)built by
-                // `mmap_table_clone`, and the non-region pages that live in the
-                // same address range (the per-process sigreturn trampoline) by
-                // their own mappers, once this call returns.  The entry the
-                // verbatim copy above left here names the *parent's* page table:
-                // the child would write through it and, when its address space is
-                // torn down (at exec), free that table and its frames — pulling
-                // the mapping out from under the parent.  Drop it so those
-                // mappers build private tables instead.
-                dst_pdt[j] = 0;
-                continue;
-            }
-
             let src_pde = src_pdt[j];
             if src_pde & PAGE_PRESENT as u64 == 0 {
                 dst_pdt[j] = src_pde;

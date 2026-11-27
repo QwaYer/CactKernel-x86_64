@@ -15,7 +15,7 @@ use kernel_rust::ptr;
 pub extern "C" fn vmm_map_demand(
     pd: *mut u64,
     virtual_addr: u64,
-    size: u32,
+    size: u64,
     flags: i32,
 ) -> i32 {
     if pd.is_null() || size == 0 {
@@ -24,11 +24,15 @@ pub extern "C" fn vmm_map_demand(
     let flags = flags as u32;
     let start = virtual_addr & !0xFFF;
     let end = virtual_addr
-        .saturating_add(size as u64)
+        .saturating_add(size)
         .saturating_add(0xFFF)
         & !0xFFF;
 
-    if start >= USER_STACK_TOP as u64 || end > USER_STACK_TOP as u64 {
+    // The range must lie inside one user region: the low range, or the mmap
+    // window above 4 GiB — never the kernel's MMIO window in between.
+    let in_low = start >= USER_SPACE_START as u64 && end <= USER_STACK_TOP as u64;
+    let in_win = start >= MMAP_BASE && end <= MMAP_LIMIT;
+    if !(in_low || in_win) {
         return -1;
     }
 
@@ -52,7 +56,7 @@ pub extern "C" fn vmm_map_demand(
 pub extern "C" fn vmm_map_zero(
     pd: *mut u64,
     virtual_addr: u64,
-    size: u32,
+    size: u64,
     flags: i32,
 ) -> i32 {
     if pd.is_null() || size == 0 {
@@ -61,14 +65,17 @@ pub extern "C" fn vmm_map_zero(
     let flags = flags as u32;
     let start = virtual_addr & !0xFFF;
     // Use saturating arithmetic so an overflowing range is caught by the
-    // kernel-space boundary check below rather than wrapping to a low address.
+    // user-range check below rather than wrapping to a low address.
     let end = virtual_addr
-        .saturating_add(size as u64)
+        .saturating_add(size)
         .saturating_add(0xFFF)
         & !0xFFF;
-    // C-08: never install demand entries inside kernel space (≥ 0xC000_0000).
-    // A saturated end will be ≥ USER_STACK_TOP and is therefore also rejected.
-    if start >= USER_STACK_TOP as u64 || end > USER_STACK_TOP as u64 {
+    // Never install a user mapping in the kernel's MMIO window: the range must
+    // stay inside one user region — the low range, or the mmap window above
+    // 4 GiB.  A saturated end lands past MMAP_LIMIT and is rejected too.
+    let in_low = start >= USER_SPACE_START as u64 && end <= USER_STACK_TOP as u64;
+    let in_win = start >= MMAP_BASE && end <= MMAP_LIMIT;
+    if !(in_low || in_win) {
         return -1;
     }
 
@@ -235,7 +242,11 @@ pub extern "C" fn vmm_pin_range(
     let start = va & !0xFFF;
     // A saturated end is rejected by the boundary test below (it is >= the top).
     let end = va.saturating_add(size).saturating_add(0xFFF) & !0xFFF;
-    if end <= start || start < USER_SPACE_START as u64 || end > USER_STACK_TOP as u64 {
+    // The range must lie inside one user region: the low range, or the mmap
+    // window above 4 GiB.
+    let in_low = start >= USER_SPACE_START as u64 && end <= USER_STACK_TOP as u64;
+    let in_win = start >= MMAP_BASE && end <= MMAP_LIMIT;
+    if end <= start || !(in_low || in_win) {
         return -1;
     }
 

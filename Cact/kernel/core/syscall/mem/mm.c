@@ -86,8 +86,8 @@ sysret_t sys_mmap(struct syscall_frame* regs) {
 
 // munmap() — unmap a previously mapped region
 sysret_t sys_munmap(struct syscall_frame* regs) {
-    uint32_t addr   = (uint32_t)regs->rdi;
-    uint32_t length = (uint32_t)regs->rsi;
+    uint64_t addr   = regs->rdi;
+    uint64_t length = regs->rsi;
     if (!current_task) return -1;
     return do_munmap(
         current_task->page_directory,
@@ -98,8 +98,8 @@ sysret_t sys_munmap(struct syscall_frame* regs) {
 
 // mprotect() — change protection flags on a mapped region
 sysret_t sys_mprotect(struct syscall_frame* regs) {
-    uint32_t addr   = (uint32_t)regs->rdi;
-    uint32_t length = (uint32_t)regs->rsi;
+    uint64_t addr   = regs->rdi;
+    uint64_t length = regs->rsi;
     int      prot   = (int)regs->rdx;
     if (!current_task) return -1;
     proc_shared_t *ps = cur_shared();

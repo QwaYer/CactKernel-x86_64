@@ -477,7 +477,13 @@ pub unsafe extern "C" fn task_sigaction(
         return -1;
     }
 
-    if handler != SIG_DFL as u64 && handler != SIG_IGN as u64 && handler >= KERNEL_BASE as u64 {
+    // A handler must be a user address: below KERNEL_BASE, or in the mmap window
+    // above 4 GiB — never the kernel's MMIO window in between.
+    const MMAP_BASE_U: u64 = 0x1_0000_0000;
+    const MMAP_LIMIT_U: u64 = 0x6000_0000_0000;
+    let handler_ok = handler < KERNEL_BASE as u64
+        || (handler >= MMAP_BASE_U && handler < MMAP_LIMIT_U);
+    if handler != SIG_DFL as u64 && handler != SIG_IGN as u64 && !handler_ok {
         return -1;
     }
 

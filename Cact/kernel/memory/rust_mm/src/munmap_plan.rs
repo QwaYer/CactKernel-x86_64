@@ -34,9 +34,9 @@ impl MunmapClip {
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct MunmapSlice {
     /// First byte removed (inclusive).
-    pub lo: u32,
+    pub lo: u64,
     /// One past the last byte removed.
-    pub hi: u32,
+    pub hi: u64,
     pub kind: MunmapClip,
 }
 
@@ -44,8 +44,8 @@ pub struct MunmapSlice {
 ///
 /// Returns `None` when they do not overlap.  The shared end is exclusive, so a
 /// region that merely abuts the request (starts at `end`, or ends at `addr`) is
-/// not touched.  Regions are confined below 4 GiB, so `base + len` cannot wrap.
-pub const fn clip_region(base: u32, len: u32, addr: u32, end: u32) -> Option<MunmapSlice> {
+/// not touched.
+pub const fn clip_region(base: u64, len: u64, addr: u64, end: u64) -> Option<MunmapSlice> {
     let r_end = base + len;
     if base >= end || r_end <= addr {
         return None;

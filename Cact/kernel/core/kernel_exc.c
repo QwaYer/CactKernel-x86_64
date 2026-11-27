@@ -34,10 +34,11 @@ static void put_label_hex(char* label, uint64_t v, uint32_t color) {
     put_hex(v, color);
 }
 
-// User space is [USER_SPACE_START, KERNEL_BASE); everything else is kernel:
-// low identity-mapped RAM, the kernel image, and the kalloc()'d kernel stacks.
+// User space is the low range [USER_SPACE_START, KERNEL_BASE) plus the mmap
+// window above 4 GiB; everything else is kernel: low identity-mapped RAM, the
+// kernel's MMIO window, the image, and the kalloc()'d kernel stacks.
 static int in_kernel_space(uintptr_t addr) {
-    return addr < USER_SPACE_START || addr >= KERNEL_BASE;
+    return !user_addr_ok((uint64_t)addr);
 }
 
 // Read a u64 from a user address through the task's page tables.  The mapping
@@ -46,7 +47,7 @@ static int in_kernel_space(uintptr_t addr) {
 // read lands on the requested word rather than the page base.
 static int peek_user_u64(uint64_t* pd, uintptr_t addr, uint64_t* out) {
     if (!pd) return -1;
-    if (addr < USER_SPACE_START || addr + 8u > KERNEL_BASE) return -1;
+    if (!user_range_ok((uint64_t)addr, 8)) return -1;
     if (!(vmm_pte_flags(pd, addr) & PAGE_PRESENT)) return -1;
     uint64_t phys = vmm_get_phys(pd, addr);
     if (!phys) return -1;
@@ -148,7 +149,7 @@ static void print_user_stack(struct context_frame *regs) {
     printk("\n");
 
     for (int i = 0; i < 8; i++) {
-        if (words[i] < USER_SPACE_START || words[i] >= KERNEL_BASE) continue;
+        if (!user_addr_ok((uint64_t)words[i])) continue;
         uint64_t sym_off;
         if (!sym_resolve_addr(words[i], &sym_off)) continue;
         char buf[16];
@@ -192,7 +193,7 @@ static void print_call_trace(struct context_frame *regs, uintptr_t esp, int priv
             // A slot that is not a user address is not a return address: a
             // zero frame is worse than none, because it hides the raw stack
             // printed below.
-            if (ret_ip < USER_SPACE_START || ret_ip >= KERNEL_BASE) break;
+            if (!user_addr_ok((uint64_t)ret_ip)) break;
             // Nor is a stack address one — the user stack is not executable,
             // and a `_start` sets rbp to the initial rsp, so a walk there reads
             // the argument words (argv[0] came back as a "frame").

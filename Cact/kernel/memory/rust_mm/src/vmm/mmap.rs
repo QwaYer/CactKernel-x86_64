@@ -59,15 +59,23 @@ fn prot_to_page_flags(prot: i32, user: bool) -> i32 {
     f
 }
 
-fn find_free_va(tbl: *mut MmapTable, length: u32) -> u32 {
+/// First free run of `length` bytes at or above `MMAP_BASE`, page aligned, or 0
+/// when the window has no gap that large.
+///
+/// The scan starts at the bottom of the window rather than past the highest
+/// mapping, so a region freed by `munmap` is reused instead of leaking its VA.
+fn find_free_va(tbl: *mut MmapTable, length: u64) -> u64 {
+    let mask = PAGE_SIZE as u64 - 1;
+    let limit = MMAP_LIMIT;
     // tbl is a valid MmapTable (checked by callers).
-    let mut candidate = ptr::as_ref(tbl).next_base;
-    candidate = (candidate + PAGE_SIZE - 1) & !(PAGE_SIZE - 1);
+    let mut candidate = (MMAP_BASE + mask) & !mask;
 
     loop {
-        if candidate.wrapping_add(length) > MMAP_LIMIT
-            || candidate.wrapping_add(length) < candidate
-        {
+        let end = match candidate.checked_add(length) {
+            Some(e) => e,
+            None => return 0,
+        };
+        if end > limit {
             return 0;
         }
 
@@ -81,10 +89,8 @@ fn find_free_va(tbl: *mut MmapTable, length: u32) -> u32 {
                 continue;
             }
             let r_end = r.base.saturating_add(r.length);
-            let c_end = candidate.saturating_add(length);
-            if candidate < r_end && c_end > r.base {
-                candidate = r_end;
-                candidate = (candidate + PAGE_SIZE - 1) & !(PAGE_SIZE - 1);
+            if candidate < r_end && end > r.base {
+                candidate = (r_end + mask) & !mask;
                 clash = true;
                 break;
             }
@@ -109,15 +115,15 @@ fn alloc_region_slot(tbl: *mut MmapTable) -> *mut MmapRegion {
 }
 
 /// Present physical frame backing `va` in `pd`, or 0 if absent.
-fn pte_phys(pd: *mut u64, va: u32) -> u64 {
+fn pte_phys(pd: *mut u64, va: u64) -> u64 {
     // `pd` is a live page map and the walk only reads it (`create`
     // false), so nothing is allocated or mutated.
-    let w = walk(pd, va as u64, false, false);
+    let w = walk(pd, va, false, false);
     if !w.pd_entry.is_null() {
         // `w.pd_entry` is an in-bounds PD entry.
         let pde = ptr::read(w.pd_entry);
         if pde & PAGE_PRESENT as u64 != 0 && pde & PAGE_PS as u64 != 0 {
-            return large_page_phys(pde, va as u64) & !0xFFF;
+            return large_page_phys(pde, va) & !0xFFF;
         }
     }
     if w.pte_entry.is_null() {
@@ -132,9 +138,9 @@ fn pte_phys(pd: *mut u64, va: u32) -> u64 {
 }
 
 /// Drop the PTE for a user virtual address, releasing its frame reference.
-fn clear_user_pte(pd: *mut u64, va: u32) {
+fn clear_user_pte(pd: *mut u64, va: u64) {
     // `pd` is a live page map and the walk only reads it.
-    let w = walk(pd, va as u64, false, false);
+    let w = walk(pd, va, false, false);
     if w.pte_entry.is_null() {
         return;
     }
@@ -147,7 +153,7 @@ fn clear_user_pte(pd: *mut u64, va: u32) {
     }
     // `w.pte_entry` points at one PTE, which this unmap clears.
     ptr::write(w.pte_entry, 0);
-    flush_tlb(va as u64);
+    flush_tlb(va);
 }
 
 /// `tbl` may be null; otherwise it points to a live, writable `MmapTable` with
@@ -164,12 +170,11 @@ pub extern "C" fn mmap_table_init(tbl: *mut MmapTable) {
         r.fd = -1;
         r.shobj = 0;
     }
-    tbl.next_base = MMAP_BASE;
 }
 
 /// `tbl` may be null; otherwise it points to a live, initialised `MmapTable`
 /// that stays valid for the call.
-pub extern "C" fn mmap_find_region(tbl: *mut MmapTable, addr: u32) -> *mut MmapRegion {
+pub extern "C" fn mmap_find_region(tbl: *mut MmapTable, addr: u64) -> *mut MmapRegion {
     if tbl.is_null() {
         return core::ptr::null_mut();
     }
@@ -194,12 +199,12 @@ pub extern "C" fn mmap_find_region(tbl: *mut MmapTable, addr: u32) -> *mut MmapR
 pub extern "C" fn do_mmap(
     pd: *mut u64,
     tbl: *mut MmapTable,
-    hint: u32,
-    mut length: u32,
+    hint: u64,
+    mut length: u64,
     prot: i32,
     flags: i32,
     fd: i32,
-    offset: u32,
+    offset: u64,
 ) -> *mut u8 {
     if pd.is_null() || tbl.is_null() || length == 0 {
         return MAP_FAILED as *mut u8;
@@ -208,21 +213,21 @@ pub extern "C" fn do_mmap(
         return MAP_FAILED as *mut u8;
     }
 
-    length = (length + PAGE_SIZE - 1) & !(PAGE_SIZE - 1);
+    length = (length + PAGE_SIZE as u64 - 1) & !(PAGE_SIZE as u64 - 1);
 
     let va;
     if (flags & MAP_FIXED != 0) && hint != 0 {
-        if !hint.is_multiple_of(PAGE_SIZE) {
+        if !hint.is_multiple_of(PAGE_SIZE as u64) {
             return MAP_FAILED as *mut u8;
         }
-        // A fixed mapping must stay in the user half.  With the identity map
-        // confined to the boot reservation and every frame reached through the
-        // direct map, no user VA can shadow a kernel frame any more, so the
-        // whole user range is fair game.
-        if hint < USER_SPACE_START
-            || hint >= USER_STACK_TOP
-            || hint.saturating_add(length) > USER_STACK_TOP
-        {
+        // A fixed mapping must stay in user space: the low range, or the mmap
+        // window above 4 GiB — never the kernel's MMIO window in between.  With
+        // the identity map confined to the boot reservation and every frame
+        // reached through the direct map, no user VA can shadow a kernel frame.
+        let win = hint >= MMAP_BASE && hint < MMAP_LIMIT;
+        let low = hint >= USER_SPACE_START as u64 && hint < USER_STACK_TOP as u64;
+        let top = if win { MMAP_LIMIT } else { USER_STACK_TOP as u64 };
+        if !(win || low) || hint.saturating_add(length) > top {
             return MAP_FAILED as *mut u8;
         }
         // A fixed mapping must not silently land on top of a live region: the
@@ -261,7 +266,10 @@ pub extern "C" fn do_mmap(
     }
 
     let page_flags = prot_to_page_flags(prot, true);
-    let pages = length / PAGE_SIZE;
+    // The mmap window can now sit above 4 GiB, so the mapping's page count is
+    // kept 64-bit; only `memfd_get_page` (whose object model is 32-bit-offset)
+    // narrows it.
+    let pages = length / PAGE_SIZE as u64;
 
     // Shared backing object for the mapped fd (0 = no shared backing) and the
     // byte offset of this mapping inside it.  The C helper resolves both: a
@@ -273,7 +281,7 @@ pub extern "C" fn do_mmap(
     if flags & MAP_ANON != 0 {
         // `pd` is valid (checked at entry), `va` was chosen inside the mmap
         // window and `length` is a whole number of pages.
-        if vmm_map_zero(pd, va as u64, length, page_flags) != 0 {
+        if vmm_map_zero(pd, va, length, page_flags) != 0 {
             klog_msg(LOG_ERROR, c"[MMAP] do_mmap: vmm_map_zero failed".as_ptr() as *const u8);
             return MAP_FAILED as *mut u8;
         }
@@ -286,7 +294,7 @@ pub extern "C" fn do_mmap(
         if flags & MAP_SHARED != 0 {
             let mut backing: i32 = 0;
             let mut backing_off: u32 = 0;
-            let rc = vfs_mmap_resolve(fd, offset, length, &mut backing, &mut backing_off);
+            let rc = vfs_mmap_resolve(fd, offset, length as u32, &mut backing, &mut backing_off);
             if rc == 0 && backing > 0 {
                 shobj = backing;
                 obj_off = backing_off;
@@ -296,7 +304,7 @@ pub extern "C" fn do_mmap(
         if shobj > 0 && flags & MAP_SHARED != 0 {
             // Shared backing: map the object's own frames so that fd I/O,
             // truncate, fork, and other MAP_SHARED mappings see one storage.
-            if !offset.is_multiple_of(PAGE_SIZE) || !obj_off.is_multiple_of(PAGE_SIZE) {
+            if !offset.is_multiple_of(PAGE_SIZE as u64) || !obj_off.is_multiple_of(PAGE_SIZE) {
                 return MAP_FAILED as *mut u8;
             }
             // F_SEAL_WRITE / F_SEAL_FUTURE_WRITE: a sealed object refuses a *new*
@@ -315,21 +323,21 @@ pub extern "C" fn do_mmap(
                 return MAP_FAILED as *mut u8;
             }
             let first_page = obj_off / PAGE_SIZE;
-            if memfd_grow_to(shobj, obj_off + length) != 0 {
+            if memfd_grow_to(shobj, obj_off + length as u32) != 0 {
                 memfd_map_dec(shobj);
                 return MAP_FAILED as *mut u8;
             }
-            let mut installed = 0u32;
+            let mut installed = 0u64;
             while installed < pages {
-                let page = memfd_get_page(shobj, first_page + installed);
+                let page = memfd_get_page(shobj, first_page + installed as u32);
                 if page.is_null() {
                     break;
                 }
-                let va_i = va + installed * PAGE_SIZE;
+                let va_i = va + installed * PAGE_SIZE as u64;
                 // `pd` is valid, `va_i` lies inside the region reserved
                 // above, and `page` is a live memfd frame (a direct-map VA), so
                 // the mapping takes its physical address.
-                vmm_map(pd, va_i as u64, v2p(page), page_flags);
+                vmm_map(pd, va_i, v2p(page), page_flags);
                 if pte_phys(pd, va_i) != v2p(page) {
                     break;
                 }
@@ -338,7 +346,7 @@ pub extern "C" fn do_mmap(
             }
             if installed < pages {
                 for m in 0..installed {
-                    clear_user_pte(pd, va + m * PAGE_SIZE);
+                    clear_user_pte(pd, va + m * PAGE_SIZE as u64);
                 }
                 memfd_map_dec(shobj);
                 klog_msg(LOG_ERROR, c"[MMAP] do_mmap: memfd shared map failed".as_ptr() as *const u8);
@@ -346,19 +354,19 @@ pub extern "C" fn do_mmap(
             }
         } else if shobj > 0 {
             // MAP_PRIVATE over a backed object: take a private snapshot copy.
-            if !offset.is_multiple_of(PAGE_SIZE) || !obj_off.is_multiple_of(PAGE_SIZE) {
+            if !offset.is_multiple_of(PAGE_SIZE as u64) || !obj_off.is_multiple_of(PAGE_SIZE) {
                 return MAP_FAILED as *mut u8;
             }
             for i in 0..pages {
                 let phys = kalloc();
                 if phys.is_null() {
                     for m in 0..i {
-                        clear_user_pte(pd, va + m * PAGE_SIZE);
+                        clear_user_pte(pd, va + m * PAGE_SIZE as u64);
                     }
                     return MAP_FAILED as *mut u8;
                 }
                 zero_page(phys);
-                let src = memfd_get_page(shobj, obj_off / PAGE_SIZE + i);
+                let src = memfd_get_page(shobj, obj_off / PAGE_SIZE + i as u32);
                 if !src.is_null() {
                     // Both page pointers are valid 4 KiB frames (the
                     // destination is a direct-map VA from `kalloc`).
@@ -367,7 +375,7 @@ pub extern "C" fn do_mmap(
                 // `pd` is valid, `va + i * PAGE_SIZE` is inside the region
                 // reserved above, and `phys` is the frame just allocated for it;
                 // the mapping takes its physical address.
-                vmm_map(pd, (va + i * PAGE_SIZE) as u64, v2p(phys), page_flags);
+                vmm_map(pd, va + i as u64 * PAGE_SIZE as u64, v2p(phys), page_flags);
             }
         } else {
             let node = fd_to_node(fd);
@@ -380,7 +388,7 @@ pub extern "C" fn do_mmap(
                     // do_munmap() would find nothing here yet; drop the partial
                     // mapping's PTEs directly, as the snapshot path above does.
                     for m in 0..i {
-                        clear_user_pte(pd, va + m * PAGE_SIZE);
+                        clear_user_pte(pd, va + m as u64 * PAGE_SIZE as u64);
                     }
                     return MAP_FAILED as *mut u8;
                 }
@@ -391,8 +399,8 @@ pub extern "C" fn do_mmap(
                 // `pd` is valid, `va + i * PAGE_SIZE` is inside the region
                 // reserved above, and `phys` is the frame just allocated for it;
                 // the mapping takes its physical address.
-                vmm_map(pd, (va + i * PAGE_SIZE) as u64, v2p(phys), page_flags);
-                file_off += PAGE_SIZE;
+                vmm_map(pd, va + i as u64 * PAGE_SIZE as u64, v2p(phys), page_flags);
+                file_off += PAGE_SIZE as u64;
             }
         }
     }
@@ -411,13 +419,6 @@ pub extern "C" fn do_mmap(
     region.is_used = 1;
     region.shobj = if shared_backed { shobj } else { 0 };
 
-    // tbl is valid.
-    if va + length > ptr::as_ref(tbl).next_base {
-        // `tbl` is a valid `MmapTable` (checked at entry); this only moves its
-        // bump pointer forward.
-        ptr::as_mut(tbl).next_base = va + length;
-    }
-
     va as *mut u8
 }
 
@@ -426,19 +427,19 @@ pub extern "C" fn do_mmap(
 pub extern "C" fn do_munmap(
     pd: *mut u64,
     tbl: *mut MmapTable,
-    addr: u32,
-    mut length: u32,
+    addr: u64,
+    mut length: u64,
 ) -> i32 {
     if pd.is_null() || tbl.is_null() || length == 0 {
         return -1;
     }
-    if !addr.is_multiple_of(PAGE_SIZE) {
+    if !addr.is_multiple_of(PAGE_SIZE as u64) {
         return -1;
     }
 
-    length = (length + PAGE_SIZE - 1) & !(PAGE_SIZE - 1);
+    length = (length + PAGE_SIZE as u64 - 1) & !(PAGE_SIZE as u64 - 1);
 
-    // `end` is exclusive; a range that wraps the 32-bit space is malformed.
+    // `end` is exclusive; a range that wraps is malformed.
     let end = match addr.checked_add(length) {
         Some(e) => e,
         None => return -1,
@@ -513,7 +514,7 @@ pub extern "C" fn do_munmap(
         let mut va = lo;
         while va < hi {
             // `pd` is the caller's live page map and the walk only reads it.
-            let w = walk(pd, va as u64, false, false);
+            let w = walk(pd, va, false, false);
             if !w.pte_entry.is_null() {
                 // `w.pte_entry` is an in-bounds page-table entry.
                 let pte = ptr::read(w.pte_entry);
@@ -524,9 +525,9 @@ pub extern "C" fn do_munmap(
                 }
                 // `w.pte_entry` points at one PTE, which this unmap clears.
                 ptr::write(w.pte_entry, 0);
-                flush_tlb(va as u64);
+                flush_tlb(va);
             }
-            va += PAGE_SIZE;
+            va += PAGE_SIZE as u64;
         }
 
         // Write the file-backed dirty range this slice covers back to disk before
@@ -534,7 +535,7 @@ pub extern "C" fn do_munmap(
         if r_fd >= 0 && r_shobj > 0 {
             // The fd is the one that backs this mapping; the VFS resolves it to
             // its inode's address space and flushes (a no-op when there is none).
-            kernel_rust::vfs::as_flush_fd(r_fd, r_off + (lo - r_base), hi - lo);
+            kernel_rust::vfs::as_flush_fd(r_fd, (r_off + (lo - r_base)) as u32, (hi - lo) as u32);
         }
 
         match slice.kind {
@@ -597,8 +598,8 @@ pub extern "C" fn do_munmap(
 pub extern "C" fn do_mprotect(
     pd: *mut u64,
     tbl: *mut MmapTable,
-    addr: u32,
-    mut length: u32,
+    addr: u64,
+    mut length: u64,
     prot: i32,
     brk_start: u64,
     brk_end: u64,
@@ -606,12 +607,12 @@ pub extern "C" fn do_mprotect(
     if pd.is_null() || tbl.is_null() || length == 0 {
         return -1;
     }
-    if !addr.is_multiple_of(PAGE_SIZE) {
+    if !addr.is_multiple_of(PAGE_SIZE as u64) {
         return -1;
     }
 
-    length = (length + PAGE_SIZE - 1) & !(PAGE_SIZE - 1);
-    let in_brk = (addr as u64) >= brk_start && (addr as u64) < brk_end;
+    length = (length + PAGE_SIZE as u64 - 1) & !(PAGE_SIZE as u64 - 1);
+    let in_brk = addr >= brk_start && addr < brk_end;
 
     // `tbl` was checked non-null above and is the caller's live table.
     let region = mmap_find_region(tbl, addr);
@@ -620,14 +621,14 @@ pub extern "C" fn do_mprotect(
     }
 
     let page_flags = prot_to_page_flags(prot, true) as u32;
-    let pages = length / PAGE_SIZE;
+    let pages = length / PAGE_SIZE as u64;
 
     for i in 0..pages {
-        let va = addr + i * PAGE_SIZE;
+        let va = addr + i * PAGE_SIZE as u64;
 
         // `pd` is the caller's live page map; the walk creates the
         // private tables this entry needs.
-        let w = walk(pd, va as u64, true, true);
+        let w = walk(pd, va, true, true);
         if w.pte_entry.is_null() {
             return -1;
         }
@@ -639,7 +640,7 @@ pub extern "C" fn do_mprotect(
         }
         // `pte_entry` points at one PTE, which receives the new flags.
         ptr::write(pte_entry, (pte & !0xFFF) | page_flags as u64);
-        flush_tlb(va as u64);
+        flush_tlb(va);
     }
 
     if !in_brk {
@@ -668,10 +669,10 @@ pub extern "C" fn mmap_print_regions(tbl: *const MmapTable) {
         itoa(i as i32, buf.as_mut_ptr());
         printk(buf.as_ptr());
         kprint_str(c"] base=0x".as_ptr() as *const u8);
-        hex_to_ascii(r.base, buf.as_mut_ptr());
+        hex_to_ascii(r.base as u32, buf.as_mut_ptr());
         printk(buf.as_ptr());
         kprint_str(c" len=0x".as_ptr() as *const u8);
-        hex_to_ascii(r.length, buf.as_mut_ptr());
+        hex_to_ascii(r.length as u32, buf.as_mut_ptr());
         printk(buf.as_ptr());
         kprint_str(c" prot=".as_ptr() as *const u8);
         itoa(r.prot as i32, buf.as_mut_ptr());

@@ -225,9 +225,9 @@ int proc_thread_create(const void* arg) {
     if (!arg) return -EINVAL;
     if (copy_from_user(&a, arg, sizeof(a)) != 0) return -EFAULT;
     if (!a.entry || a.user_esp == 0) return -EINVAL;
-    if ((uintptr_t)a.entry < USER_SPACE_START || (uintptr_t)a.entry >= KERNEL_BASE)
+    if (!user_addr_ok((uintptr_t)a.entry))
         return -EINVAL;
-    if (a.user_esp < USER_SPACE_START || a.user_esp >= KERNEL_BASE)
+    if (!user_addr_ok(a.user_esp))
         return -EINVAL;
     if (a.set_child_tid &&
         !validate_user_ptr((void*)(uintptr_t)a.set_child_tid, sizeof(uint32_t)))
@@ -235,7 +235,7 @@ int proc_thread_create(const void* arg) {
     if (a.clear_child_tid &&
         !validate_user_ptr((void*)(uintptr_t)a.clear_child_tid, sizeof(uint32_t)))
         return -EINVAL;
-    if (a.tls && (a.tls < USER_SPACE_START || a.tls >= KERNEL_BASE))
+    if (a.tls && !user_addr_ok(a.tls))
         return -EINVAL;
     return sched_create_thread(a.entry, a.user_esp, a.tls,
                                a.set_child_tid, a.clear_child_tid);
@@ -249,7 +249,7 @@ int proc_thread_create(const void* arg) {
 int proc_set_tls(uint64_t base) {
     if (!current_task) return -EINVAL;
     if (base != 0) {
-        if (base < USER_SPACE_START || base >= KERNEL_BASE) return -EINVAL;
+        if (!user_addr_ok(base)) return -EINVAL;
         if (base & 15u) return -EINVAL;
     }
     return sched_set_tls(base);

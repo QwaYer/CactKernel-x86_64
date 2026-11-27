@@ -24,12 +24,12 @@ pub struct ProcPageTracker {
 /// One `mmap` region (C `mmap_region_t`).
 #[repr(C)]
 pub struct MmapRegion {
-    pub base:     u32,
-    pub length:   u32,
+    pub base:     u64,
+    pub length:   u64,
     pub flags:    u32,
     pub prot:     u32,
     pub fd:       i32,
-    pub file_off: u32,
+    pub file_off: u64,
     pub is_used:  u8,
     /// Handle of the shared backing object (memfd) for `MAP_SHARED` mappings,
     /// or 0 for plain private/anon/file mappings.
@@ -37,15 +37,18 @@ pub struct MmapRegion {
 }
 
 /// Per-process memory mapping metadata (C `mmap_table_t`).
+///
+/// The region bounds are the whole story: a new mapping is placed in the first
+/// free gap of the window, so freed regions are reused without a bump pointer.
 #[repr(C)]
 pub struct MmapTable {
-    pub regions:   [MmapRegion; MMAP_MAX_REGIONS],
-    pub next_base: u32,
+    pub regions: [MmapRegion; MMAP_MAX_REGIONS],
 }
 
-/// ABI check: the C `mmap_table_t` is 8196 bytes (the Rust side used to declare
-/// this struct as an opaque `[u8; 8196]`; the real layout must match it exactly).
-const _: () = assert!(core::mem::size_of::<MmapTable>() == 8196);
+/// ABI check: the C `mmap_table_t` is 12288 bytes (256 regions of 48 bytes; the
+/// Rust side once declared this struct as an opaque `[u8; 8196]`).  The real
+/// layout must match the C definition exactly.
+const _: () = assert!(core::mem::size_of::<MmapTable>() == 12288);
 
 /// VFS inode pointer as seen from Rust (unsized in C headers; zero-sized placeholder).
 #[repr(C)]

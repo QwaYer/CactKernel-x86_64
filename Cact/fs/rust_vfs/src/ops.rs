@@ -242,7 +242,7 @@ pub unsafe extern "C" fn poll_file_vfs(f: *mut File, events: u32) -> i32 {
 #[no_mangle]
 pub unsafe extern "C" fn vfs_mmap_resolve(
     fd: i32,
-    off: u32,
+    off: u64,
     len: u32,
     backing_out: *mut i32,
     obj_off_out: *mut u32,
@@ -258,6 +258,14 @@ pub unsafe extern "C" fn vfs_mmap_resolve(
     if fd < 0 || fd >= MAX_FD {
         return -1;
     }
+    // The object models these hooks speak to (memfd, tmpfs, DRM GEM) address
+    // their contents with a 32-bit offset; a mapping offset that does not fit
+    // is left unbacked, so do_mmap() takes its private read() path, which
+    // carries the full 64-bit offset rather than truncating it here.
+    if off > u32::MAX as u64 {
+        return -1;
+    }
+    let off = off as u32;
     // SAFETY: the scheduler accessor returns this CPU's task or null; `proc`
     // and its `fds` table are owned by that task.
     unsafe {

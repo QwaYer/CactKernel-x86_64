@@ -25,12 +25,6 @@ pub extern "C" fn mmap_table_clone(
         return;
     }
 
-    // `src`/`dst` are valid `MmapTable`s (the caller checked them), so
-    // this bump-pointer read is in bounds.
-    let next_base = ptr::as_ref(src).next_base;
-    // As above, for the destination table.
-    ptr::as_mut(dst).next_base = next_base;
-
     for i in 0..MMAP_MAX_REGIONS {
         // `src` is a valid `MmapTable` and `i < MMAP_MAX_REGIONS`, so the region
         // reference is in bounds.
@@ -57,7 +51,7 @@ pub extern "C" fn mmap_table_clone(
         dr.is_used = sr.is_used;
         dr.shobj = sr.shobj;
 
-        let pages = sr.length / PAGE_SIZE;
+        let pages = sr.length / PAGE_SIZE as u64;
 
         if sr.flags & MAP_SHARED as u32 != 0 {
             // A memfd-backed region stays alive for the child as well.
@@ -65,11 +59,11 @@ pub extern "C" fn mmap_table_clone(
                 memfd_map_inc(sr.shobj);
             }
             for p in 0..pages {
-                let va = sr.base + p * PAGE_SIZE;
+                let va = sr.base + p * PAGE_SIZE as u64;
 
                 // `src_pd` is the caller's live page map and the walk
                 // only reads it, so nothing is allocated or mutated.
-                let src_w = crate::vmm::paging::walk(src_pd, va as u64, false, false);
+                let src_w = crate::vmm::paging::walk(src_pd, va, false, false);
                 if src_w.pte_entry.is_null() {
                     continue;
                 }
@@ -81,7 +75,7 @@ pub extern "C" fn mmap_table_clone(
 
                 // `dst_pd` is the child's live page map; the walk creates
                 // the private tables this shared page needs.
-                let dst_w = crate::vmm::paging::walk(dst_pd, va as u64, true, true);
+                let dst_w = crate::vmm::paging::walk(dst_pd, va, true, true);
                 if dst_w.pte_entry.is_null() {
                     continue;
                 }
@@ -95,11 +89,11 @@ pub extern "C" fn mmap_table_clone(
             }
         } else {
             for p in 0..pages {
-                let va = sr.base + p * PAGE_SIZE;
+                let va = sr.base + p * PAGE_SIZE as u64;
 
                 // `src_pd` is the caller's live page map and the walk
                 // only reads it.
-                let src_w = crate::vmm::paging::walk(src_pd, va as u64, false, false);
+                let src_w = crate::vmm::paging::walk(src_pd, va, false, false);
                 if src_w.pte_entry.is_null() {
                     continue;
                 }
@@ -108,7 +102,7 @@ pub extern "C" fn mmap_table_clone(
 
                 // `dst_pd` is the child's live page map; the walk creates
                 // the private tables this page needs.
-                let dst_w = crate::vmm::paging::walk(dst_pd, va as u64, true, true);
+                let dst_w = crate::vmm::paging::walk(dst_pd, va, true, true);
                 if dst_w.pte_entry.is_null() {
                     continue;
                 }

@@ -34,10 +34,67 @@ static G_STATS: KCell<SwapStats> = KCell::new(SwapStats {
     swap_failures: 0,
 });
 static G_SWAP_LOCK: KCell<IrqSpinlock> = KCell::new(IrqSpinlock::new());
-/// Clock hand for the eviction scan: the user virtual address the next scan
-/// starts from (page-aligned, inside the user window).  Only advanced by
-/// `swap_evict_page`; a torn read across CPUs merely restarts the scan earlier.
-static G_CLOCK_VA: KCell<u32> = KCell::new(USER_SPACE_START);
+/// Clock hand for the eviction scan: `(segment, virtual address)`.  Segment 0
+/// sweeps the low user range; segment `i` (1..=`MMAP_MAX_REGIONS`) sweeps the
+/// process's mmap region `i-1` when it lies in the window above 4 GiB (see
+/// [`clock_next`]).  Only advanced by `swap_evict_page`; a torn read across CPUs
+/// merely restarts the scan earlier.
+static G_CLOCK_SEG: KCell<u32> = KCell::new(0);
+static G_CLOCK_VA: KCell<u64> = KCell::new(USER_SPACE_START as u64);
+
+/// The next candidate virtual address for a reclaim clock hand `(seg, va)`,
+/// advancing the hand past it.  Segment 0 sweeps the low user range
+/// (`[USER_SPACE_START, USER_STACK_TOP)`: the heap, the stack and any low
+/// anonymous mapping).  Segment `i` (1..=`MMAP_MAX_REGIONS`) sweeps the calling
+/// process's mmap region `i-1` when it lies in the window above 4 GiB.  The
+/// window is visited region by region, never swept linearly, so a 96 TiB window
+/// costs nothing to skip.
+pub(crate) fn clock_next(seg: &mut u32, va: &mut u64) -> u64 {
+    loop {
+        if *seg == 0 {
+            if *va < USER_SPACE_START as u64 {
+                *va = USER_SPACE_START as u64;
+            }
+            if *va < USER_STACK_TOP as u64 {
+                let v = *va;
+                *va += PAGE_SIZE as u64;
+                return v;
+            }
+            *seg = 1;
+            *va = 0;
+            continue;
+        }
+        if *seg as usize > MMAP_MAX_REGIONS {
+            *seg = 0;
+            *va = USER_SPACE_START as u64;
+            continue;
+        }
+        // `MMAP_MAX_REGIONS` bounds the region index.
+        let proc = crate::vmm::stats::current_proc();
+        if !proc.is_null() {
+            let tbl = ptr::as_ref(proc).mmap_table;
+            if !tbl.is_null() {
+                let r = &ptr::as_ref(tbl).regions[(*seg - 1) as usize];
+                // Only window regions are swept here; the low range (segment 0)
+                // already covers low addresses, so a low region would be visited
+                // twice.
+                if r.is_used != 0 && r.base >= MMAP_BASE {
+                    let end = r.base.saturating_add(r.length);
+                    if *va < r.base {
+                        *va = r.base;
+                    }
+                    if *va < end {
+                        let v = *va;
+                        *va += PAGE_SIZE as u64;
+                        return v;
+                    }
+                }
+            }
+        }
+        *seg += 1;
+        *va = 0;
+    }
+}
 
 fn bitmap_alloc() -> SwapSlot {
     // `G_TOTAL_SLOTS` is written once by `swap_init` at boot; `bitmap_alloc`
@@ -164,7 +221,8 @@ pub extern "C" fn swap_enable(slots: u32) -> i32 {
     // swapper can see capacity with a stale slot count.
     G_TOTAL_SLOTS.set(total);
     // Restart the eviction clock hand on a new backing store.
-    G_CLOCK_VA.set(USER_SPACE_START);
+    G_CLOCK_SEG.set(0);
+    G_CLOCK_VA.set(USER_SPACE_START as u64);
     // Enabling, last, so no concurrent reader sees `G_ENABLED` set before the
     // tables above are ready.
     G_ENABLED.set(1);
@@ -354,50 +412,79 @@ pub extern "C" fn swap_migrate_pd(pd: *mut u64) -> i32 {
     if pd.is_null() {
         return 0;
     }
-    // Sweep the *user* window only: kernel VAs are never paged out, and the
-    // bound keeps the walk from wandering into the kernel half.
-    let end = USER_STACK_TOP as u64;
+    // The low user range (heap, stack, low anonymous mappings).
     let mut va = USER_SPACE_START as u64;
-    while va < end {
-        // `pd` is a live page map and the walk only reads it.
-        let w = crate::vmm::paging::walk(pd, va, false, false);
-        if !w.pte_entry.is_null() {
-            let entry = w.pte_entry as *mut AtomicU64;
-            // `entry` points at one live atomic PTE.
-            let pte = ptr::as_ref(entry).load(Ordering::Acquire);
-            if swap_pte::is_swapped(pte) && !swap_pte::in_zswap(pte) {
-                let slot = swap_pte::decode(pte);
-                let frame = kalloc();
-                if frame.is_null() {
-                    return -1;
-                }
-                // Read the page in *without* releasing the slot, then claim the
-                // PTE: whoever wins the compare-exchange releases the slot, so a
-                // racing fault and this pass free it exactly once.
-                if read_slot(slot, v2p(frame)) != 0 {
-                    free_page(frame);
-                    return -1;
-                }
-                let new_pte = (v2p(frame) & !0xFFF)
-                    | (pte & ((PAGE_RW | PAGE_USER) as u64))
-                    | PAGE_PRESENT as u64;
-                // `entry` points at one live atomic PTE.
-                let won = ptr::as_ref(entry)
-                    .compare_exchange(pte, new_pte, Ordering::AcqRel, Ordering::Acquire)
-                    .is_ok();
-                if won {
-                    lock_acquire(G_SWAP_LOCK.as_ptr());
-                    bitmap_free(slot);
-                    lock_release(G_SWAP_LOCK.as_ptr());
-                } else {
-                    // A racing fault restored this page first: drop our frame and
-                    // let it own the slot.
-                    free_page(frame);
-                }
-                flush_tlb(va);
-            }
+    while va < USER_STACK_TOP as u64 {
+        if swap_migrate_page(pd, va) != 0 {
+            return -1;
         }
         va += PAGE_SIZE as u64;
+    }
+    // The mmap window above 4 GiB, region by region — never swept linearly.
+    let proc = crate::vmm::stats::current_proc();
+    if !proc.is_null() {
+        let tbl = ptr::as_ref(proc).mmap_table;
+        if !tbl.is_null() {
+            for i in 0..MMAP_MAX_REGIONS {
+                let r = &ptr::as_ref(tbl).regions[i];
+                if r.is_used == 0 || r.base < MMAP_BASE {
+                    continue;
+                }
+                let end = r.base.saturating_add(r.length);
+                let mut va = r.base;
+                while va < end {
+                    if swap_migrate_page(pd, va) != 0 {
+                        return -1;
+                    }
+                    va += PAGE_SIZE as u64;
+                }
+            }
+        }
+    }
+    0
+}
+
+/// Migrate one device-swapped page back into RAM.  Returns 0, or -1 when a
+/// frame could not be had (the caller then leaves swap attached).
+fn swap_migrate_page(pd: *mut u64, va: u64) -> i32 {
+    // `pd` is a live page map and the walk only reads it.
+    let w = crate::vmm::paging::walk(pd, va, false, false);
+    if w.pte_entry.is_null() {
+        return 0;
+    }
+    let entry = w.pte_entry as *mut AtomicU64;
+    // `entry` points at one live atomic PTE.
+    let pte = ptr::as_ref(entry).load(Ordering::Acquire);
+    if swap_pte::is_swapped(pte) && !swap_pte::in_zswap(pte) {
+        let slot = swap_pte::decode(pte);
+        let frame = kalloc();
+        if frame.is_null() {
+            return -1;
+        }
+        // Read the page in *without* releasing the slot, then claim the PTE:
+        // whoever wins the compare-exchange releases the slot, so a racing fault
+        // and this pass free it exactly once.
+        if read_slot(slot, v2p(frame)) != 0 {
+            free_page(frame);
+            return -1;
+        }
+        let new_pte = (v2p(frame) & !0xFFF)
+            | (pte & ((PAGE_RW | PAGE_USER) as u64))
+            | PAGE_PRESENT as u64;
+        // `entry` points at one live atomic PTE.
+        let won = ptr::as_ref(entry)
+            .compare_exchange(pte, new_pte, Ordering::AcqRel, Ordering::Acquire)
+            .is_ok();
+        if won {
+            lock_acquire(G_SWAP_LOCK.as_ptr());
+            bitmap_free(slot);
+            lock_release(G_SWAP_LOCK.as_ptr());
+        } else {
+            // A racing fault restored this page first: drop our frame and let it
+            // own the slot.
+            free_page(frame);
+        }
+        flush_tlb(va);
     }
     0
 }
@@ -459,123 +546,112 @@ fn swap_evict_page_inner(pd: *mut u64) -> i32 {
     let mut iterations: u32 = 0;
     let max_iter: u32 = 2 * 1024 * 992;
 
-    // `G_CLOCK_VA` is the clock hand's virtual address, only advanced by
-    // `swap_evict_page`; a torn read across CPUs merely restarts the scan earlier.
+    // Clock hand: segment 0 sweeps the low range, segments 1.. walk the mmap
+    // window's regions (see `clock_next`) — so a 96 TiB window is never swept
+    // linearly.  `G_CLOCK_SEG`/`G_CLOCK_VA` are only advanced here.
+    let mut seg = G_CLOCK_SEG.get();
     let mut va = G_CLOCK_VA.get();
-    if va < USER_SPACE_START || va >= USER_STACK_TOP {
-        va = USER_SPACE_START;
-    }
 
     while iterations < max_iter {
         iterations += 1;
 
-        // Resolve `va` to its page-table entry through the real four-level walk
-        // (reading only, `create` false), so the scan follows exactly the tables
+        // The next candidate address.  Resolved below through the real
+        // four-level walk (reading only), so the scan follows exactly the tables
         // the CPU walks rather than assuming a two-level layout.
+        let cand = clock_next(&mut seg, &mut va);
+
         // `pd` is the caller's live page map and the walk only reads it.
-        let w = crate::vmm::paging::walk(pd, va as u64, false, false);
-        if !w.pte_entry.is_null() {
-            let pte_entry = w.pte_entry as *mut AtomicU64;
-            // `pte_entry` points at one live atomic PTE; a relaxed load is a
-            // single atomic access, so no torn value can be observed.
-            let pte = ptr::as_ref(pte_entry).load(Ordering::Relaxed);
-
-            if pte & PAGE_PRESENT as u64 != 0
-                && !swap_pte_is_swapped(pte)
-                && pte & PAGE_USER as u64 != 0
-            {
-                if pte & PTE_ACCESSED as u64 != 0 {
-                    // Second chance: give an accessed page another lap and clear
-                    // Accessed so the next pass sees it as a candidate.
-                    // `pte_entry` points at one live atomic PTE; the fetch_and is
-                    // a single atomic RMW, so no torn value is seen.
-                    ptr::as_ref(pte_entry).fetch_and(!(PTE_ACCESSED as u64), Ordering::AcqRel);
-                    flush_tlb(va as u64);
-                } else {
-                    let phys = pte & !0xFFF;
-                    // A frame with more than one reference is either pinned (a
-                    // guest's memory, via `vmm_pin_range`) or COW-shared with
-                    // another mapping.  Evicting it would move a frame someone
-                    // still owns, so skip it and keep scanning.
-                    if crate::pmm::page_ref_get(p2v(phys) as *const u8) > 1 {
-                        va += PAGE_SIZE;
-                        if va >= USER_STACK_TOP {
-                            va = USER_SPACE_START;
-                        }
-                        continue;
-                    }
-                    // Only an anonymous page may be evicted: a file-backed or
-                    // shared-memory page's frame belongs to the page cache / an
-                    // shm object, and freeing one from here corrupts that owner
-                    // (under pressure this faulted in `file_unref`).
-                    // `current_proc()` is the running task's `ProcMeta` (or null,
-                    // which classifies the address as anonymous).
-                    if !crate::vmm::stats::va_is_anonymous(crate::vmm::stats::current_proc(), va) {
-                        va += PAGE_SIZE;
-                        if va >= USER_STACK_TOP {
-                            va = USER_SPACE_START;
-                        }
-                        continue;
-                    }
-                    // Prefer the compressed pool — it costs no device I/O.  A
-                    // page the pool refuses (full) falls back to the device,
-                    // after one writeback attempt when zswap writeback is on.
-                    let mut encoded: Option<u64> = None;
-                    if let Some(handle) = zswap::zswap_store(phys) {
-                        encoded = Some(swap_pte::encode_zswap(handle));
-                    } else {
-                        if swap_is_enabled() {
-                            // `pd` is the caller's live page directory; the
-                            // writeback walk only touches its own user PTEs.
-                            zswap::zswap_try_writeback(pd);
-                            if let Some(handle) = zswap::zswap_store(phys) {
-                                encoded = Some(swap_pte::encode_zswap(handle));
-                            }
-                        }
-                        if encoded.is_none() && swap_is_enabled() {
-                            let mut slot: SwapSlot = 0;
-                            // `phys` is the page-aligned frame selected by the
-                            // scan and `slot` a live local.
-                            if swap_out_page(phys, &mut slot) == 0 {
-                                encoded = Some(swap_encode_pte(slot));
-                            }
-                        }
-                    }
-                    let Some(encoded) = encoded else {
-                        // Nowhere to put the page (pool full and no device to
-                        // fall back to): leave it resident rather than lose it.
-                        return -1;
-                    };
-
-                    let mut new_pte = encoded;
-                    new_pte |= (pte & ((PAGE_RW | PAGE_USER) as u64)) & !(PAGE_PRESENT as u64);
-                    // `pte_entry` is the live PTE for `va`; the store publishes
-                    // the swapped-out entry.
-                    ptr::as_ref(pte_entry).store(new_pte, Ordering::Release);
-
-                    flush_tlb(va as u64);
-
-                    // The frame is live and PMM-managed; this call releases
-                    // exactly one reference to it.  The scan read the frame's
-                    // physical address out of the PTE, so it goes through `p2v`
-                    // to reach the allocator's VA contract.
-                    free_page(p2v(phys) as *mut u8);
-
-                    let next = va + PAGE_SIZE;
-                    // Saving the clock hand after a successful eviction;
-                    // best-effort scan position shared between CPUs, see above.
-                    G_CLOCK_VA.set(if next >= USER_STACK_TOP { USER_SPACE_START } else { next });
-                    return 0;
+        let w = crate::vmm::paging::walk(pd, cand, false, false);
+        if w.pte_entry.is_null() {
+            continue;
+        }
+        let pte_entry = w.pte_entry as *mut AtomicU64;
+        // `pte_entry` points at one live atomic PTE; a relaxed load is a single
+        // atomic access, so no torn value can be observed.
+        let pte = ptr::as_ref(pte_entry).load(Ordering::Relaxed);
+        if pte & PAGE_PRESENT as u64 == 0
+            || swap_pte_is_swapped(pte)
+            || pte & PAGE_USER as u64 == 0
+        {
+            continue;
+        }
+        if pte & PTE_ACCESSED as u64 != 0 {
+            // Second chance: give an accessed page another lap and clear
+            // Accessed so the next pass sees it as a candidate.  `pte_entry`
+            // points at one live atomic PTE; the fetch_and is a single atomic
+            // RMW, so no torn value is seen.
+            ptr::as_ref(pte_entry).fetch_and(!(PTE_ACCESSED as u64), Ordering::AcqRel);
+            flush_tlb(cand);
+            continue;
+        }
+        let phys = pte & !0xFFF;
+        // A frame with more than one reference is either pinned (a guest's
+        // memory, via `vmm_pin_range`) or COW-shared with another mapping.
+        // Evicting it would move a frame someone still owns, so skip it and keep
+        // scanning.
+        if crate::pmm::page_ref_get(p2v(phys) as *const u8) > 1 {
+            continue;
+        }
+        // Only an anonymous page may be evicted: a file-backed or shared-memory
+        // page's frame belongs to the page cache / an shm object, and freeing
+        // one from here corrupts that owner (under pressure this faulted in
+        // `file_unref`).  `current_proc()` is the running task's `ProcMeta` (or
+        // null, which classifies the address as anonymous).
+        if !crate::vmm::stats::va_is_anonymous(crate::vmm::stats::current_proc(), cand) {
+            continue;
+        }
+        // Prefer the compressed pool — it costs no device I/O.  A page the pool
+        // refuses (full) falls back to the device, after one writeback attempt
+        // when zswap writeback is on.
+        let mut encoded: Option<u64> = None;
+        if let Some(handle) = zswap::zswap_store(phys) {
+            encoded = Some(swap_pte::encode_zswap(handle));
+        } else {
+            if swap_is_enabled() {
+                // `pd` is the caller's live page directory; the writeback walk
+                // only touches its own user PTEs.
+                zswap::zswap_try_writeback(pd);
+                if let Some(handle) = zswap::zswap_store(phys) {
+                    encoded = Some(swap_pte::encode_zswap(handle));
+                }
+            }
+            if encoded.is_none() && swap_is_enabled() {
+                let mut slot: SwapSlot = 0;
+                // `phys` is the page-aligned frame selected by the scan and
+                // `slot` a live local.
+                if swap_out_page(phys, &mut slot) == 0 {
+                    encoded = Some(swap_encode_pte(slot));
                 }
             }
         }
+        let Some(encoded) = encoded else {
+            // Nowhere to put the page (pool full and no device to fall back to):
+            // leave it resident rather than lose it.
+            return -1;
+        };
 
-        va += PAGE_SIZE;
-        if va >= USER_STACK_TOP {
-            va = USER_SPACE_START;
-        }
+        let mut new_pte = encoded;
+        new_pte |= (pte & ((PAGE_RW | PAGE_USER) as u64)) & !(PAGE_PRESENT as u64);
+        // `pte_entry` is the live PTE for `cand`; the store publishes the
+        // swapped-out entry.
+        ptr::as_ref(pte_entry).store(new_pte, Ordering::Release);
+
+        flush_tlb(cand);
+
+        // The frame is live and PMM-managed; this call releases exactly one
+        // reference to it.  The scan read the frame's physical address out of
+        // the PTE, so it goes through `p2v` to reach the allocator's VA contract.
+        free_page(p2v(phys) as *mut u8);
+
+        // Save the clock hand after a successful eviction; best-effort scan
+        // position shared between CPUs, see above.
+        G_CLOCK_SEG.set(seg);
+        G_CLOCK_VA.set(va);
+        return 0;
     }
 
+    G_CLOCK_SEG.set(seg);
+    G_CLOCK_VA.set(va);
     klog_msg(LOG_WARN, c"swap evict failed: no candidate page".as_ptr() as *const u8);
     -1
 }

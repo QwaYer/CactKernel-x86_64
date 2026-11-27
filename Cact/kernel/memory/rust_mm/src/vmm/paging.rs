@@ -23,11 +23,15 @@ use kernel_rust::ptr;
 /// Number of entries in each level.
 const TABLE_ENTRIES: usize = 512;
 
-/// Index of the first PDPT entry that belongs to the kernel half of the 32-bit
-/// address space (`USER_STACK_TOP` upwards).  Every process address space shares
-/// that entry with the kernel: interrupt handlers, the heap and MMIO all have to
-/// be reachable under any `CR3`, and no user mapping may claim it.
-pub(crate) const PD_KERNEL_ENTRIES: usize = ((USER_STACK_TOP >> 30) & 0x1FF) as usize;
+/// The PML4[0] PDPT entries that hold the kernel's shared low-half MMIO window
+/// (`USER_STACK_TOP` .. `LOW_MEM_END`, the xAPIC / PCI-hole VAs).  Every address
+/// space shares them — interrupt handlers and drivers must be reachable under
+/// any `CR3` — and no user mapping may claim them.  Everything else under
+/// PML4[0] (below `KERNEL_PDPT_LO` and above `KERNEL_PDPT_HI`) is user space, so
+/// the kernel's window is a hole in the middle of the user half rather than its
+/// end.
+pub(crate) const KERNEL_PDPT_LO: usize = ((USER_STACK_TOP >> 30) & 0x1FF) as usize;
+pub(crate) const KERNEL_PDPT_HI: usize = ((LOW_MEM_END >> 30) & 0x1FF) as usize;
 
 /// Virtual address at which the kernel image is linked.
 const KERNEL_VMA: u64 = 0xFFFF_FFFF_8000_0000;
@@ -545,7 +549,7 @@ pub extern "C" fn vmm_sync_kernel_mmio_mappings(pd: *mut u64) {
     }
     let dst_pdpt = p2v(dst_low & !0xFFF) as *mut u64;
     let src_pdpt = p2v(src_low & !0xFFF) as *const u64;
-    for i in PD_KERNEL_ENTRIES..TABLE_ENTRIES {
+    for i in KERNEL_PDPT_LO..KERNEL_PDPT_HI {
         // Both PDPTs are live 512-entry tables and `i` is in bounds.
         ptr::write(entry(dst_pdpt, i as u32), entry_val(src_pdpt, i as u32));
     }
@@ -574,18 +578,21 @@ pub extern "C" fn vmm_map(pd: *mut u64, virtual_addr: u64, physical_addr: u64, f
     {
         flags |= PAGE_RW;
     }
-    // A user mapping must never land in the kernel half: that PDPT entry is
-    // shared by every address space, so a page installed there would be visible
-    // to — and writable by — every process.
-    if flags & PAGE_USER != 0 && virtual_addr >= USER_STACK_TOP as u64 {
+    // A user mapping must never land in the kernel's low-half MMIO window: that
+    // PDPT entry is shared by every address space, so a page installed there
+    // would be visible to — and writable by — every process.
+    if flags & PAGE_USER != 0
+        && (USER_STACK_TOP as u64..LOW_MEM_END as u64).contains(&virtual_addr)
+    {
         kprint_str(c"[ERR] vmm_map: refusing user mapping in kernel half\n".as_ptr() as *const u8);
         return;
     }
 
-    // A mapping the kernel shares — the kernel half, or uncacheable device
-    // memory wherever firmware placed it — belongs to the kernel's own tables,
-    // so that interrupt handlers and every process see it.
-    let is_kernel_mmio = virtual_addr >= USER_STACK_TOP as u64 || caller_uncached;
+    // A mapping the kernel shares — its low-half MMIO window, or uncacheable
+    // device memory wherever firmware placed it — belongs to the kernel's own
+    // tables, so that interrupt handlers and every process see it.
+    let is_kernel_mmio = (USER_STACK_TOP as u64..LOW_MEM_END as u64).contains(&virtual_addr)
+        || caller_uncached;
 
     // `pd` is a live page map (checked non-null); the walk creates what
     // it needs and copies a shared page directory before touching it when this
@@ -840,59 +847,69 @@ pub extern "C" fn vmm_free_address_space(pd: *mut u64) {
         return;
     }
     let root = as_table(pd);
-    // `root` is the caller's live page map (512 entries).
-    let low = entry_val(root, 0);
-    if low & PAGE_PRESENT as u64 == 0 || low & PDE_PRIVATE as u64 == 0 {
-        // The kernel's own map, or a map that was never made private: nothing
-        // here is the caller's to release.
-        return;
-    }
-    let pdpt = p2v(low & !0xFFF) as *mut u64;
-    for i in 0..PD_KERNEL_ENTRIES {
-        // the PDPT belongs to this map and `i` is in bounds.
-        let pd_val = entry_val(pdpt, i as u32);
-        if pd_val & PAGE_PRESENT as u64 == 0 || pd_val & PDE_PRIVATE as u64 == 0 {
-            // The kernel window, or a page directory this map never copied.
+    // `root` is the caller's live page map (512 entries).  The whole user half
+    // is PML4[0..256); PML4[256] (direct map) and PML4[511] (kernel image) are
+    // shared and never the caller's to release.  A private page table can sit
+    // under any user PML4 entry — the mmap window above 4 GiB reaches past
+    // PML4[0] — so every one is walked.
+    for p in 0..USER_PML4_ENTRIES {
+        // In-bounds PML4 entry of the caller's map.
+        let pml4_val = entry_val(root, p as u32);
+        if pml4_val & PAGE_PRESENT as u64 == 0 || pml4_val & PDE_PRIVATE as u64 == 0 {
+            // Absent, or a shared kernel entry: nothing here to release.
             continue;
         }
-        if pd_val & PAGE_PS as u64 != 0 {
-            continue;
-        }
-        let pdt = p2v(pd_val & !0xFFF) as *mut u64;
-        for j in 0..TABLE_ENTRIES {
-            // the page directory is private to this map and `j` is in
-            // bounds.
-            let pd_entry_val = entry_val(pdt, j as u32);
-            if pd_entry_val & PAGE_PRESENT as u64 == 0
-                || pd_entry_val & PAGE_PS as u64 != 0
-                || pd_entry_val & PDE_PRIVATE as u64 == 0
-            {
+        let pdpt = p2v(pml4_val & !0xFFF) as *mut u64;
+        for i in 0..TABLE_ENTRIES {
+            // Under PML4[0] the kernel's low MMIO window is shared, not this
+            // map's.
+            if p == 0 && (KERNEL_PDPT_LO..KERNEL_PDPT_HI).contains(&i) {
                 continue;
             }
-            let pt = p2v(pd_entry_val & !0xFFF) as *mut u64;
-            for k in 0..TABLE_ENTRIES {
-                // the page table is private to this map and `k` is in
-                // bounds.
-                let pte = entry_val(pt, k as u32);
-                // Only user pages are per-process; the rest belong to the PMM's
-                // own accounting and must not be freed a second time.  The
-                // entry names a physical address, which `free_page` wants as a
-                // direct-map VA.
-                if pte & PAGE_PRESENT as u64 != 0 && pte & PAGE_USER as u64 != 0 {
-                    // The frame is live and PMM-managed; this releases
-                    // one reference to it.
-                    free_page(p2v(pte & !0xFFF) as *mut u8);
-                }
+            let pd_val = entry_val(pdpt, i as u32);
+            if pd_val & PAGE_PRESENT as u64 == 0 || pd_val & PDE_PRIVATE as u64 == 0 {
+                // The kernel window, or a page directory this map never copied.
+                continue;
             }
-            // The table was kalloc'd for this map, so `pt` is already a
-            // direct-map VA.
-            free_page(pt as *mut u8);
+            if pd_val & PAGE_PS as u64 != 0 {
+                continue;
+            }
+            let pdt = p2v(pd_val & !0xFFF) as *mut u64;
+            for j in 0..TABLE_ENTRIES {
+                // the page directory is private to this map and `j` is in
+                // bounds.
+                let pd_entry_val = entry_val(pdt, j as u32);
+                if pd_entry_val & PAGE_PRESENT as u64 == 0
+                    || pd_entry_val & PAGE_PS as u64 != 0
+                    || pd_entry_val & PDE_PRIVATE as u64 == 0
+                {
+                    continue;
+                }
+                let pt = p2v(pd_entry_val & !0xFFF) as *mut u64;
+                for k in 0..TABLE_ENTRIES {
+                    // the page table is private to this map and `k` is in
+                    // bounds.
+                    let pte = entry_val(pt, k as u32);
+                    // Only user pages are per-process; the rest belong to the PMM's
+                    // own accounting and must not be freed a second time.  The
+                    // entry names a physical address, which `free_page` wants as a
+                    // direct-map VA.
+                    if pte & PAGE_PRESENT as u64 != 0 && pte & PAGE_USER as u64 != 0 {
+                        // The frame is live and PMM-managed; this releases
+                        // one reference to it.
+                        free_page(p2v(pte & !0xFFF) as *mut u8);
+                    }
+                }
+                // The table was kalloc'd for this map, so `pt` is already a
+                // direct-map VA.
+                free_page(pt as *mut u8);
+            }
+            // The page directory was kalloc'd for this map.
+            free_page(pdt as *mut u8);
         }
-        // The page directory was kalloc'd for this map.
-        free_page(pdt as *mut u8);
+        // The PDPT was kalloc'd for this map.
+        free_page(pdpt as *mut u8);
     }
-    // The PDPT was kalloc'd for this map.
-    free_page(pdpt as *mut u8);
     // The PML4 was kalloc'd by `vmm_create_address_space`.
     free_page(pd as *mut u8);
 }
@@ -913,65 +930,91 @@ pub extern "C" fn vmm_copy_address_space(src_pd: *mut u64, dst_pd: *mut u64) {
     ptr::write(entry(dst_root, 511), entry_val(src_root, 511));
     ptr::write(entry(dst_root, 256), entry_val(src_root, 256));
 
-    let src_low = entry_val(src_root, 0);
-    let dst_low = entry_val(dst_root, 0);
-    if src_low & PAGE_PRESENT as u64 == 0 || dst_low & PAGE_PRESENT as u64 == 0 {
-        return;
-    }
-    let src_pdpt = p2v(src_low & !0xFFF) as *const u64;
-    let dst_pdpt = p2v(dst_low & !0xFFF) as *mut u64;
+    // Every user PML4 entry [0, 256), not only PML4[0]: the mmap window above
+    // 4 GiB lives past PML4[0].
+    for p in 0..USER_PML4_ENTRIES {
+        let src_val = entry_val(src_root, p as u32);
+        if src_val & PAGE_PRESENT as u64 == 0 {
+            continue;
+        }
+        if src_val & PDE_PRIVATE as u64 == 0 {
+            // Shared kernel entry (the low trampoline / MMIO window): copy the
+            // reference, not the data.
+            ptr::write(entry(dst_root, p as u32), src_val);
+            continue;
+        }
+        let mut dst_val = entry_val(dst_root, p as u32);
+        if dst_val & PAGE_PRESENT as u64 == 0 {
+            let new_pdpt = new_table();
+            if new_pdpt.is_null() {
+                continue;
+            }
+            ptr::write(
+                entry(dst_root, p as u32),
+                v2p(new_pdpt) | PAGE_PRESENT as u64 | PAGE_RW as u64 | PDE_PRIVATE as u64,
+            );
+            dst_val = entry_val(dst_root, p as u32);
+        }
+        let src_pdpt = p2v(src_val & !0xFFF) as *const u64;
+        let dst_pdpt = p2v(dst_val & !0xFFF) as *mut u64;
 
-    for i in 0..PD_KERNEL_ENTRIES {
-        let src_pd_val = entry_val(src_pdpt, i as u32);
-        if src_pd_val & PAGE_PRESENT as u64 == 0 || src_pd_val & PDE_PRIVATE as u64 == 0 {
-            // Shared kernel window: copy the reference, not the data.
-            ptr::write(entry(dst_pdpt, i as u32), src_pd_val);
-            continue;
-        }
-        let src_pdt = p2v(src_pd_val & !0xFFF) as *const u64;
-        let dst_pd = new_table();
-        if dst_pd.is_null() {
-            continue;
-        }
-        for j in 0..TABLE_ENTRIES {
-            let src_entry = entry_val(src_pdt, j as u32);
-            if src_entry & PAGE_PRESENT as u64 == 0
-                || src_entry & PAGE_PS as u64 != 0
-                || src_entry & PDE_PRIVATE as u64 == 0
-            {
-                // Absent, a large page (shared by construction), or a shared
-                // kernel table: copy the reference as-is.
-                ptr::write(entry(dst_pd, j as u32), src_entry);
+        for i in 0..TABLE_ENTRIES {
+            if p == 0 && (KERNEL_PDPT_LO..KERNEL_PDPT_HI).contains(&i) {
+                // The kernel's low MMIO window: shared, not copied.
+                ptr::write(entry(dst_pdpt, i as u32), entry_val(src_pdpt, i as u32));
                 continue;
             }
-            let src_pt = p2v(src_entry & !0xFFF) as *const u64;
-            let dst_pt = new_table();
-            if dst_pt.is_null() {
+            let src_pd_val = entry_val(src_pdpt, i as u32);
+            if src_pd_val & PAGE_PRESENT as u64 == 0 || src_pd_val & PDE_PRIVATE as u64 == 0 {
+                // Shared kernel window: copy the reference, not the data.
+                ptr::write(entry(dst_pdpt, i as u32), src_pd_val);
                 continue;
             }
-            for k in 0..TABLE_ENTRIES {
-                let src_pte = entry_val(src_pt, k as u32);
-                if src_pte & PAGE_PRESENT as u64 == 0 || src_pte & PAGE_USER as u64 == 0 {
-                    continue;
-                }
-                let new_page = kalloc();
-                if new_page.is_null() {
-                    continue;
-                }
-                // `src_pte` names a present frame (reached through
-                // the direct map) and `new_page` is a fresh 4 KiB frame, so
-                // the copy is in bounds.
-                ptr::copy_nonoverlapping(
-                    p2v(src_pte & !0xFFF) as *const u8,
-                    new_page,
-                    PAGE_SIZE as usize,
-                );
-                // Both the destination table and the copied frame go into
-                // the entry by physical address.
-                ptr::write(entry(dst_pt, k as u32), (v2p(new_page) & !0xFFF) | (src_pte & 0xFFF));
+            let src_pdt = p2v(src_pd_val & !0xFFF) as *const u64;
+            let dst_pd = new_table();
+            if dst_pd.is_null() {
+                continue;
             }
-            ptr::write(entry(dst_pd, j as u32), (v2p(dst_pt) & !0xFFF) | (src_entry & 0xFFF));
+            for j in 0..TABLE_ENTRIES {
+                let src_entry = entry_val(src_pdt, j as u32);
+                if src_entry & PAGE_PRESENT as u64 == 0
+                    || src_entry & PAGE_PS as u64 != 0
+                    || src_entry & PDE_PRIVATE as u64 == 0
+                {
+                    // Absent, a large page (shared by construction), or a shared
+                    // kernel table: copy the reference as-is.
+                    ptr::write(entry(dst_pd, j as u32), src_entry);
+                    continue;
+                }
+                let src_pt = p2v(src_entry & !0xFFF) as *const u64;
+                let dst_pt = new_table();
+                if dst_pt.is_null() {
+                    continue;
+                }
+                for k in 0..TABLE_ENTRIES {
+                    let src_pte = entry_val(src_pt, k as u32);
+                    if src_pte & PAGE_PRESENT as u64 == 0 || src_pte & PAGE_USER as u64 == 0 {
+                        continue;
+                    }
+                    let new_page = kalloc();
+                    if new_page.is_null() {
+                        continue;
+                    }
+                    // `src_pte` names a present frame (reached through
+                    // the direct map) and `new_page` is a fresh 4 KiB frame, so
+                    // the copy is in bounds.
+                    ptr::copy_nonoverlapping(
+                        p2v(src_pte & !0xFFF) as *const u8,
+                        new_page,
+                        PAGE_SIZE as usize,
+                    );
+                    // Both the destination table and the copied frame go into
+                    // the entry by physical address.
+                    ptr::write(entry(dst_pt, k as u32), (v2p(new_page) & !0xFFF) | (src_pte & 0xFFF));
+                }
+                ptr::write(entry(dst_pd, j as u32), (v2p(dst_pt) & !0xFFF) | (src_entry & 0xFFF));
+            }
+            ptr::write(entry(dst_pdpt, i as u32), (v2p(dst_pd) & !0xFFF) | (src_pd_val & 0xFFF));
         }
-        ptr::write(entry(dst_pdpt, i as u32), (v2p(dst_pd) & !0xFFF) | (src_pd_val & 0xFFF));
     }
 }

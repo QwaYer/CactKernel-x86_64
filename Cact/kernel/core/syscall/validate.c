@@ -5,31 +5,23 @@
 #include "klib.h"
 #include "memory.h"
 
-// Validate that a pointer range falls entirely within userspace.
-// Checks for NULL, address below USER_SPACE_START, address >= KERNEL_BASE,
-// integer overflow on end calculation, and end beyond KERNEL_BASE.
+// Validate that a pointer range falls entirely within one user range: the low
+// user range, or the mmap window above 4 GiB.  Checks NULL, the low bound, the
+// kernel's MMIO gap, integer overflow, and the range's upper bound.
 int validate_user_ptr(const void* ptr, uint32_t size) {
-    uintptr_t addr = (uintptr_t)ptr;
-    if (!ptr)                     return 0;   // NULL pointer
-    if (addr < USER_SPACE_START)  return 0;   // kernel identity-mapped region
-    if (addr >= KERNEL_BASE)      return 0;   // kernel space
-    if (size == 0)                return 1;   // zero-size access is always valid
-    uintptr_t end = addr + size;
-    if (end < addr)               return 0;   // overflow wrap
-    if (end > KERNEL_BASE)        return 0;   // crosses into kernel space
-    return 1;
+    if (!ptr) return 0;   // NULL pointer
+    return user_range_ok((uint64_t)(uintptr_t)ptr, (uint64_t)size);
 }
 
 // Validate a null-terminated userspace string.
-// Ensures the string starts in userspace and a null terminator is found
-// within USER_STR_MAX bytes without crossing into kernel space.
+// Every byte it is read from must be a user address, and a null terminator must
+// be found within USER_STR_MAX bytes without leaving the user range.
 int validate_user_str(const char* str) {
     uintptr_t addr = (uintptr_t)str;
     if (!str)                     return 0;   // NULL pointer
-    if (addr < USER_SPACE_START)  return 0;   // kernel identity-mapped region
-    if (addr >= KERNEL_BASE)      return 0;   // kernel space
+    if (!user_addr_ok((uint64_t)addr)) return 0;
     for (uint32_t i = 0; i < USER_STR_MAX; i++) {
-        if (addr + i >= KERNEL_BASE) return 0; // crossed into kernel space
+        if (!user_addr_ok((uint64_t)addr + i)) return 0;  // left the user range
         if (str[i] == '\0')          return 1; // found null terminator
     }
     return 0;   // string too long or missing null terminator
