@@ -21,8 +21,7 @@ use crate::task::{
 ///
 /// `regs` must point to a valid `ContextFrame` captured from the forking task's kernel stack,
 /// and the caller must not already hold `SCHEDULER_LOCK`.
-#[no_mangle]
-pub unsafe extern "C" fn task_fork(regs: *mut ContextFrame) -> *mut TaskStruct {
+pub fn task_fork(regs: *mut ContextFrame) -> *mut TaskStruct {
     // SAFETY: `regs` points to the live interrupt frame (see # Safety); it is only read below.
     let regs = unsafe { &*regs };
 
@@ -165,7 +164,7 @@ pub unsafe extern "C" fn task_fork(regs: *mut ContextFrame) -> *mut TaskStruct {
     // it inherits the parent's brk bounds.  The address space is freshly
     // forked, so the tracker's page_dir names it.
     // SAFETY: `child_pd` is the address space just created (non-null checked above).
-    let child_shared = unsafe { proc_shared_alloc(child_pd) };
+    let child_shared =  proc_shared_alloc(child_pd) ;
     if child_shared.is_null() {
         for page in ustack_pages {
             // each entry is a page allocated by `kalloc` above.
@@ -356,7 +355,7 @@ pub unsafe extern "C" fn task_fork(regs: *mut ContextFrame) -> *mut TaskStruct {
     child.esp = (stack_top - TOTAL_WORDS * 8) as u64;
 
     // SAFETY: `child` is a live task; installing its sigreturn trampoline is part of fork.
-    unsafe { task_setup_sigreturn(child as *mut TaskStruct) };
+     task_setup_sigreturn(child as *mut TaskStruct) ;
 
     // SAFETY: `child` is live and exclusively owned here.
     unsafe { task_list_add(child as *mut TaskStruct) };
@@ -372,8 +371,7 @@ pub unsafe extern "C" fn task_fork(regs: *mut ContextFrame) -> *mut TaskStruct {
 /// # Safety
 ///
 /// Must be called from the exiting task's own context with `SCHEDULER_LOCK` free.
-#[no_mangle]
-pub unsafe extern "C" fn sched_task_exit(exit_code: i32) {
+pub fn sched_task_exit(exit_code: i32) {
     let t = current_task();
     if t.is_null() {
         return;
@@ -400,8 +398,8 @@ pub unsafe extern "C" fn sched_task_exit(exit_code: i32) {
 
     // SAFETY: `t` is live.
     let my_pid = unsafe { (*t).pid };
-    // SAFETY: `task_list_head` is a scheduler-owned global, read under `SCHEDULER_LOCK`.
-    let mut child = unsafe { task_list_head };
+    // SAFETY: the task list is read under `SCHEDULER_LOCK`.
+    let mut child = task_list_head();
     while !child.is_null() {
         // SAFETY: `child` is a live task on the list.
         let next_child = unsafe { (*child).next };
@@ -424,14 +422,13 @@ pub unsafe extern "C" fn sched_task_exit(exit_code: i32) {
     irq_spinlock_release(&raw mut SCHEDULER_LOCK);
 
     // SAFETY: `schedule` is the scheduler's core switch routine; this task never runs again.
-    unsafe { crate::mlfq::schedule() };
+     crate::mlfq::schedule() ;
 }
 
 /// # Safety
 ///
 /// `status` must be null or a writable `i32`; must be called from a task context.
-#[no_mangle]
-pub unsafe extern "C" fn sched_waitpid(target_pid: i32, status: *mut i32, options: i32) -> i32 {
+pub fn sched_waitpid(target_pid: i32, status: *mut i32, options: i32) -> i32 {
     // WNOHANG: report instead of blocking while a matching child is still alive.
     const WNOHANG: i32 = 1;
     // WUNTRACED: report a child that a SIGSTOP has parked, not only deaths.
@@ -451,8 +448,8 @@ pub unsafe extern "C" fn sched_waitpid(target_pid: i32, status: *mut i32, option
         // exit path of this loop and re-acquired at the top.
         irq_spinlock_acquire(&raw mut SCHEDULER_LOCK);
 
-        // SAFETY: `task_list_head` is a scheduler-owned global, read under `SCHEDULER_LOCK`.
-        let mut t = unsafe { task_list_head };
+        // SAFETY: the task list is read under `SCHEDULER_LOCK`.
+        let mut t = task_list_head();
         let mut found_child = false;
 
         while !t.is_null() {
@@ -489,7 +486,7 @@ pub unsafe extern "C" fn sched_waitpid(target_pid: i32, status: *mut i32, option
                         }
                         // SAFETY: `schedule` is the scheduler's core switch routine, called with
                         // the lock free.
-                        unsafe { crate::mlfq::schedule() };
+                         crate::mlfq::schedule() ;
                         continue 'wait;
                     }
                     let child_pid  = t_pid;
@@ -569,7 +566,7 @@ pub unsafe extern "C" fn sched_waitpid(target_pid: i32, status: *mut i32, option
         // the lock was acquired above.
         irq_spinlock_release(&raw mut SCHEDULER_LOCK);
         // SAFETY: `schedule` is the scheduler's core switch routine, called with the lock free.
-        unsafe { crate::mlfq::schedule() };
+         crate::mlfq::schedule() ;
     }
 }
 
@@ -620,7 +617,7 @@ unsafe fn last_live_member(t: *mut TaskStruct) -> bool {
     let my_pid = unsafe { (*t).pid };
 
     // SAFETY: `task_list_head` is a scheduler-owned global, read under `SCHEDULER_LOCK`.
-    let mut cur = unsafe { task_list_head };
+    let mut cur = task_list_head();
     while !cur.is_null() {
         // SAFETY: `cur` is a live task on the list.
         let next = unsafe { (*cur).next };
@@ -761,8 +758,7 @@ fn reap_task_free(t: *mut TaskStruct, last: bool) {
 /// # Safety
 ///
 /// Must be called with `SCHEDULER_LOCK` free and the task list consistent.
-#[no_mangle]
-pub unsafe extern "C" fn task_reap() {
+pub fn task_reap() {
     let mut to_reap: [*mut TaskStruct; 64] = [ptr::null_mut(); 64];
     let mut last_flags: [bool; 64] = [false; 64];
     let mut count = 0usize;
@@ -770,7 +766,7 @@ pub unsafe extern "C" fn task_reap() {
     // `SCHEDULER_LOCK` is the scheduler's global spinlock; this runs with it free.
     irq_spinlock_acquire(&raw mut SCHEDULER_LOCK);
     // SAFETY: `task_list_head` is a scheduler-owned global, read under `SCHEDULER_LOCK`.
-    let mut cur = unsafe { task_list_head };
+    let mut cur = task_list_head();
     while !cur.is_null() && count < 64 {
         // SAFETY: `cur` is a live task on the list.
         let next = unsafe { (*cur).next };

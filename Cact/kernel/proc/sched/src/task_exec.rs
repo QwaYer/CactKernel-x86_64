@@ -33,8 +33,7 @@ fn exec_cloexec(ft: *mut c_void) -> bool {
 ///
 /// `path` must be a valid NUL-terminated path; `argv`/`envp` may be null or NUL-terminated
 /// pointer arrays; `regs` may be null.
-#[no_mangle]
-pub unsafe extern "C" fn task_exec(
+pub fn task_exec(
     path: *const u8,
     argv: *mut *mut u8,
     envp: *mut *mut u8,

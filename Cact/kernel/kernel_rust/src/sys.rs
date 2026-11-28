@@ -11,7 +11,6 @@
 use core::ffi::{c_char, c_int, c_void};
 
 use crate::cpu::VmxEptMap;
-use crate::sync::irq_spinlock_t;
 
 extern "C" {
     // ---- console --------------------------------------------------------
@@ -68,8 +67,6 @@ extern "C" {
     pub fn schedule();
     pub fn sched_mlfq_wake_task_locked(task: *mut c_void);
     pub fn cact_current_task_get() -> *mut c_void;
-    /// The scheduler's global IRQ spinlock (defined by `sched`).
-    pub static mut scheduler_lock: irq_spinlock_t;
 
     // ---- user-copy / validation services (validate.h) -------------------
     pub fn validate_user_ptr(ptr: *const c_void, size: u32) -> i32;
@@ -123,8 +120,6 @@ extern "C" {
     pub fn task_signal_locked(pid: u32, signal: u32);
     pub fn task_handle_signals(t: *mut c_void);
     pub fn task_reap();
-    /// The scheduler's global task-list head (a C global).
-    pub static mut task_list_head: *mut c_void;
 
     // ---- diagnostics (core/kernel.h) ------------------------------------
     pub fn dump_context_frame(regs: *const c_void, fault_addr: u64, signal: u32);

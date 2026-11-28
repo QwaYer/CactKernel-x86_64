@@ -211,8 +211,7 @@ pub(crate) fn request_help(cpu: u32) {
 }
 
 /// Take and clear `cpu`'s help request.  1 when one was pending.
-#[no_mangle]
-pub extern "C" fn energy_monitor_take_help(cpu: u32) -> i32 {
+pub fn energy_monitor_take_help(cpu: u32) -> i32 {
     match core_index(cpu) {
         Some(i) => {
             if HELP_REQUEST[i].swap(false, Ordering::Relaxed) {
@@ -229,8 +228,7 @@ pub extern "C" fn energy_monitor_take_help(cpu: u32) -> i32 {
 // C ABI
 // ---------------------------------------------------------------------------
 
-#[no_mangle]
-pub extern "C" fn energy_monitor_init() -> i32 {
+pub fn energy_monitor_init() -> i32 {
     lock();
     let st = state();
     for c in st.cores.iter_mut() {
@@ -241,32 +239,28 @@ pub extern "C" fn energy_monitor_init() -> i32 {
     0
 }
 
-#[no_mangle]
-pub extern "C" fn energy_monitor_load_avg(cpu: u32) -> u32 {
+pub fn energy_monitor_load_avg(cpu: u32) -> u32 {
     match core_index(cpu) {
         Some(i) => query(|st| st.cores[i].load_avg),
         None => 0,
     }
 }
 
-#[no_mangle]
-pub extern "C" fn energy_monitor_cpu_utilization(cpu: u32) -> u32 {
+pub fn energy_monitor_cpu_utilization(cpu: u32) -> u32 {
     match core_index(cpu) {
         Some(i) => query(|st| st.cores[i].cpu_utilization),
         None => 0,
     }
 }
 
-#[no_mangle]
-pub extern "C" fn energy_monitor_trend(cpu: u32) -> i32 {
+pub fn energy_monitor_trend(cpu: u32) -> i32 {
     match core_index(cpu) {
         Some(i) => query(|st| st.cores[i].trend),
         None => TREND_STABLE,
     }
 }
 
-#[no_mangle]
-pub extern "C" fn energy_monitor_energy_budget(cpu: u32) -> u32 {
+pub fn energy_monitor_energy_budget(cpu: u32) -> u32 {
     match core_index(cpu) {
         Some(i) => query(|st| st.cores[i].energy_budget),
         None => 0,
@@ -275,8 +269,7 @@ pub extern "C" fn energy_monitor_energy_budget(cpu: u32) -> u32 {
 
 /// Deduct energy spent on a decision (e.g. a wakeup) from the core budget.
 /// The budget refills to its per-second cap automatically on the window edge.
-#[no_mangle]
-pub extern "C" fn energy_monitor_charge_energy(cpu: u32, amount: u32) {
+pub fn energy_monitor_charge_energy(cpu: u32, amount: u32) {
     let Some(idx) = core_index(cpu) else { return };
     lock();
     let core = &mut state().cores[idx];
@@ -284,8 +277,7 @@ pub extern "C" fn energy_monitor_charge_energy(cpu: u32, amount: u32) {
     unlock();
 }
 
-#[no_mangle]
-pub extern "C" fn energy_monitor_refill_budget(cpu: u32) {
+pub fn energy_monitor_refill_budget(cpu: u32) {
     let Some(idx) = core_index(cpu) else { return };
     lock();
     state().cores[idx].energy_budget = DEFAULT_ENERGY_BUDGET;

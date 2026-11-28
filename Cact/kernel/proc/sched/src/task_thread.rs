@@ -33,8 +33,7 @@ use crate::task::{
 ///
 /// Must be called from a task context with `SCHEDULER_LOCK` free; `entry` must
 /// point into the caller's user address space.
-#[no_mangle]
-pub unsafe extern "C" fn sched_create_thread(
+pub fn sched_create_thread(
     entry:    *const c_void,
     user_esp: u64,
     tls:      u64,
@@ -156,7 +155,7 @@ pub unsafe extern "C" fn sched_create_thread(
     // One more member of the group.
     // SAFETY: `parent_shared` is the live group state (non-null checked above) and the lock is
     // held, so the increment is serialized.
-    unsafe { proc_shared_ref(parent_shared) };
+     proc_shared_ref(parent_shared) ;
 
     // First-entry kernel frame: six callee-saved slots for `switch_to`, the
     // user trampoline it returns to, then the IRETQ frame that trampoline pops
@@ -259,8 +258,7 @@ pub unsafe fn clear_child_tid_on_exit(t: *mut TaskStruct) {
 /// Set the calling task's TLS base (CACT_PROCCTL_SET_TLS) and load it on this
 /// core right away, so the task sees the new `%fs` as soon as it returns to user
 /// space.  `base == 0` clears it (see `smp::set_tls_base`).
-#[no_mangle]
-pub unsafe extern "C" fn sched_set_tls(base: u64) -> i32 {
+pub fn sched_set_tls(base: u64) -> i32 {
     let t = current_task();
     if t.is_null() {
         return -1;

@@ -479,6 +479,7 @@ dependencies = [
  "cact_mm",
  "cact_net",
  "cact_sync",
+ "sched",
 ]
 
 [[package]]

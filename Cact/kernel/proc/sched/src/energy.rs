@@ -237,8 +237,7 @@ unsafe fn enumerate_madt_workers(st: &mut EnergyState, bsp_lapic: u32) {
 // C ABI
 // ---------------------------------------------------------------------------
 
-#[no_mangle]
-pub extern "C" fn energy_init() -> i32 {
+pub fn energy_init() -> i32 {
     lock();
 
     let st = state();
@@ -284,85 +283,72 @@ fn query<T>(f: impl FnOnce(&EnergyState) -> T) -> T {
     out
 }
 
-#[no_mangle]
-pub extern "C" fn energy_core_count_present() -> u32 {
+pub fn energy_core_count_present() -> u32 {
     query(|st| st.present_count)
 }
 
-#[no_mangle]
-pub extern "C" fn energy_core_count_online() -> u32 {
+pub fn energy_core_count_online() -> u32 {
     query(|st| st.online_count)
 }
 
-#[no_mangle]
-pub extern "C" fn energy_master_cpu() -> u32 {
+pub fn energy_master_cpu() -> u32 {
     MASTER_CPU as u32
 }
 
-#[no_mangle]
-pub extern "C" fn energy_core_lapic_id(cpu: u32) -> u32 {
+pub fn energy_core_lapic_id(cpu: u32) -> u32 {
     match core_index(cpu) {
         Some(i) => query(|st| st.cores[i].lapic_id),
         None => LAPIC_ID_INVALID,
     }
 }
 
-#[no_mangle]
-pub extern "C" fn energy_core_role(cpu: u32) -> u32 {
+pub fn energy_core_role(cpu: u32) -> u32 {
     match core_index(cpu) {
         Some(i) => query(|st| st.cores[i].role as u32),
         None => Role::None as u32,
     }
 }
 
-#[no_mangle]
-pub extern "C" fn energy_core_cstate(cpu: u32) -> u32 {
+pub fn energy_core_cstate(cpu: u32) -> u32 {
     match core_index(cpu) {
         Some(i) => query(|st| st.cores[i].cstate as u32),
         None => CState::C6 as u32,
     }
 }
 
-#[no_mangle]
-pub extern "C" fn energy_core_is_idle(cpu: u32) -> i32 {
+pub fn energy_core_is_idle(cpu: u32) -> i32 {
     core_index(cpu)
         .is_some_and(|i| query(|st| st.cores[i].is_idle)) as i32
 }
 
-#[no_mangle]
-pub extern "C" fn energy_core_is_present(cpu: u32) -> i32 {
+pub fn energy_core_is_present(cpu: u32) -> i32 {
     core_index(cpu)
         .is_some_and(|i| query(|st| st.cores[i].present)) as i32
 }
 
-#[no_mangle]
-pub extern "C" fn energy_core_is_online(cpu: u32) -> i32 {
+pub fn energy_core_is_online(cpu: u32) -> i32 {
     core_index(cpu)
         .is_some_and(|i| query(|st| st.cores[i].online)) as i32
 }
 
-#[no_mangle]
-pub extern "C" fn energy_core_is_master(cpu: u32) -> i32 {
+pub fn energy_core_is_master(cpu: u32) -> i32 {
     core_index(cpu)
         .is_some_and(|i| query(|st| st.cores[i].role == Role::Master)) as i32
 }
 
-#[no_mangle]
-pub extern "C" fn energy_core_is_worker(cpu: u32) -> i32 {
+pub fn energy_core_is_worker(cpu: u32) -> i32 {
     core_index(cpu)
         .is_some_and(|i| query(|st| st.cores[i].role == Role::Worker)) as i32
 }
 
-#[no_mangle]
-pub extern "C" fn energy_core_idle_since_tick(cpu: u32) -> u32 {
+pub fn energy_core_idle_since_tick(cpu: u32) -> u32 {
     match core_index(cpu) {
         Some(i) => query(|st| st.cores[i].idle_since),
         None => 0,
     }
 }
 
-#[no_mangle]
-pub extern "C" fn energy_core_set_cstate(cpu: u32, state_value: u32) -> i32 {
+pub fn energy_core_set_cstate(cpu: u32, state_value: u32) -> i32 {
     let Some(idx) = core_index(cpu) else { return -1; };
     let Some(cstate) = CState::from_u32(state_value) else {
         return -1;
@@ -384,8 +370,7 @@ pub extern "C" fn energy_core_set_cstate(cpu: u32, state_value: u32) -> i32 {
     rc
 }
 
-#[no_mangle]
-pub extern "C" fn energy_core_mark_idle(cpu: u32) {
+pub fn energy_core_mark_idle(cpu: u32) {
     let Some(idx) = core_index(cpu) else { return };
 
     lock();
@@ -404,8 +389,7 @@ pub extern "C" fn energy_core_mark_idle(cpu: u32) {
     unlock();
 }
 
-#[no_mangle]
-pub extern "C" fn energy_core_mark_busy(cpu: u32) {
+pub fn energy_core_mark_busy(cpu: u32) {
     let Some(idx) = core_index(cpu) else { return };
 
     lock();
@@ -426,8 +410,7 @@ pub extern "C" fn energy_core_mark_busy(cpu: u32) {
     unlock();
 }
 
-#[no_mangle]
-pub extern "C" fn energy_core_online(cpu: u32, lapic_id: u32) -> i32 {
+pub fn energy_core_online(cpu: u32, lapic_id: u32) -> i32 {
     let Some(idx) = core_index(cpu) else { return -1 };
 
     lock();
@@ -459,8 +442,7 @@ pub extern "C" fn energy_core_online(cpu: u32, lapic_id: u32) -> i32 {
     0
 }
 
-#[no_mangle]
-pub extern "C" fn energy_core_offline(cpu: u32) {
+pub fn energy_core_offline(cpu: u32) {
     let Some(idx) = core_index(cpu) else { return };
     if idx == MASTER_CPU {
         return;

@@ -23,6 +23,7 @@ mod crypto;
 mod drm;
 mod mm;
 mod net;
+mod sched;
 mod sync;
 mod wireless;
 

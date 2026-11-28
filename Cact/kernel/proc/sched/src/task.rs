@@ -9,7 +9,6 @@ use core::ffi::c_void;
 use core::ptr;
 use crate::ffi::{self, MmapTable, PAGE_PRESENT, PAGE_RW, PAGE_SIZE, PAGE_USER};
 use crate::mlfq;
-use crate::sync::irq_spinlock_t;
 use crate::timer_wheel;
 
 pub const MAX_FD: usize = 256;
@@ -176,23 +175,32 @@ pub fn set_current_task(t: *mut TaskStruct) {
     crate::percpu::set_current(t);
 }
 
-#[no_mangle]
-pub static mut task_list_head: *mut TaskStruct = ptr::null_mut();
+/// Global task-list head (the C `task_list_head` symbol, owned by `kernel_rust`).
+#[inline]
+pub(crate) fn task_list_head() -> *mut TaskStruct {
+    kernel_rust::sync::task_list_head() as *mut TaskStruct
+}
 
-#[no_mangle]
-pub static mut next_pid: u32 = 1;
+/// Overwrite the global task-list head.
+#[inline]
+pub(crate) fn set_task_list_head(t: *mut TaskStruct) {
+    kernel_rust::sync::set_task_list_head(t as *mut c_void);
+}
 
 /// Newest task id handed out; `sched_next_pid() - 1` is the number of tasks
 /// created since boot (Linux /proc/stat `processes`).
-#[no_mangle]
-pub extern "C" fn sched_next_pid() -> u32 {
+pub fn sched_next_pid() -> u32 {
     // SAFETY: `next_pid` is a scheduler-owned counter; an aligned u32 load is
     // atomic on x86_64 and needs no lock.
     unsafe { next_pid }
 }
 
-#[export_name = "scheduler_lock"]
-pub static mut SCHEDULER_LOCK: irq_spinlock_t = irq_spinlock_t::new();
+// The next-pid counter and the global scheduler lock live in `kernel_rust` (the
+// graph's one `unsafe` crate) under the C symbols `next_pid` and
+// `scheduler_lock`; re-exported so `crate::task::next_pid` / `SCHEDULER_LOCK`
+// keep working.
+pub use kernel_rust::sync::NEXT_PID as next_pid;
+pub use kernel_rust::sync::SCHEDULER_LOCK;
 
 static mut task_list_tail: *mut TaskStruct = ptr::null_mut();
 
@@ -212,8 +220,7 @@ pub unsafe fn task_list_add(t: *mut TaskStruct) {
     // `SCHEDULER_LOCK` (see # Safety).
     let tail = unsafe { task_list_tail };
     if tail.is_null() {
-        // SAFETY: `task_list_head` is a scheduler-owned global, mutated under the caller's lock.
-        unsafe { task_list_head = t };
+        set_task_list_head(t);
         // SAFETY: `task_list_tail` is a scheduler-owned global, mutated under the caller's lock.
         unsafe { task_list_tail = t };
     } else {
@@ -234,23 +241,20 @@ pub unsafe fn task_list_remove(t: *mut TaskStruct) {
     if t.is_null() {
         return;
     }
-    // SAFETY: `task_list_head` is a scheduler-owned global, read under the caller's lock.
-    if unsafe { task_list_head }.is_null() {
+    if task_list_head().is_null() {
         return;
     }
 
     let mut prev: *mut TaskStruct = ptr::null_mut();
-    // SAFETY: `task_list_head` is a scheduler-owned global, read under the caller's lock.
-    let mut cur = unsafe { task_list_head };
+    // SAFETY: the list is walked under the caller's `SCHEDULER_LOCK`.
+    let mut cur = task_list_head();
 
     while !cur.is_null() {
         if cur == t {
             // SAFETY: `t` is non-null and live (see # Safety).
             let t_next = unsafe { (*t).next };
             if prev.is_null() {
-                // SAFETY: `task_list_head` is a scheduler-owned global, mutated under the
-                // caller's lock.
-                unsafe { task_list_head = t_next };
+                set_task_list_head(t_next);
             } else {
                 // SAFETY: `prev` was reached by walking the list, so it is a live task.
                 unsafe { (*prev).next = t_next };
@@ -272,9 +276,9 @@ pub unsafe fn task_list_remove(t: *mut TaskStruct) {
 }
 
 pub fn find_task_by_pid(pid: u32) -> *mut TaskStruct {
-    // SAFETY: `task_list_head` is a scheduler-owned global; all callers hold `SCHEDULER_LOCK`, so
-    // the list is stable while it is walked here.
-    let mut cur = unsafe { task_list_head };
+    // All callers hold `SCHEDULER_LOCK`, so the list is stable while it is
+    // walked here.
+    let mut cur = task_list_head();
     while !cur.is_null() {
         // SAFETY: `cur` is a live task on the list.
         let cur_pid = unsafe { (*cur).pid };
@@ -403,8 +407,7 @@ pub(crate) fn task_zero_init(t: *mut TaskStruct, p: *mut ProcMeta) -> bool {
 /// # Safety
 ///
 /// `page_dir` must be null or a live address space owned by the new thread group.
-#[no_mangle]
-pub unsafe extern "C" fn proc_shared_alloc(page_dir: *mut u64) -> *mut ProcShared {
+pub fn proc_shared_alloc(page_dir: *mut u64) -> *mut ProcShared {
     let s = cact_mm::kmalloc(core::mem::size_of::<ProcShared>()) as *mut ProcShared;
     if s.is_null() {
         return ptr::null_mut();
@@ -425,8 +428,7 @@ pub unsafe extern "C" fn proc_shared_alloc(page_dir: *mut u64) -> *mut ProcShare
 ///
 /// `s` must be null or a live `ProcShared`; the caller must hold `SCHEDULER_LOCK`
 /// (or be single-threaded), so the increment cannot race another one.
-#[no_mangle]
-pub unsafe extern "C" fn proc_shared_ref(s: *mut ProcShared) {
+pub fn proc_shared_ref(s: *mut ProcShared) {
     if s.is_null() {
         return;
     }
@@ -476,16 +478,14 @@ pub unsafe fn proc_shared_free(s: *mut ProcShared) {
 ///
 /// Must be called exactly once during single-threaded boot, before any other code touches the
 /// scheduler globals or `SCHEDULER_LOCK`.
-#[no_mangle]
-pub unsafe extern "C" fn task_init() {
+pub fn task_init() {
     // Single-threaded boot entry: this is the scheduler's own per-CPU state, written before any
     // other CPU or interrupt can observe it (see # Safety).
     set_current_task(ptr::null_mut());
-    // SAFETY: as above.
-    unsafe { task_list_head = ptr::null_mut() };
-    // SAFETY: as above.
+    set_task_list_head(ptr::null_mut());
+    // SAFETY: `task_list_tail` is a scheduler global, reset during single-threaded boot.
     unsafe { task_list_tail = ptr::null_mut() };
-    // SAFETY: as above.
+    // SAFETY: `next_pid` is a scheduler global, reset during single-threaded boot.
     unsafe { next_pid = 1 };
 
     // initialises the scheduler's own spinlock before it is ever used.
@@ -529,8 +529,7 @@ pub unsafe fn alloc_idle_task() -> *mut TaskStruct {
 /// # Safety
 ///
 /// Must be called once from single-threaded boot after `task_init`, with interrupts disabled.
-#[no_mangle]
-pub unsafe extern "C" fn init_scheduler() -> i32 {
+pub fn init_scheduler() -> i32 {
     // SAFETY: single-threaded boot; `alloc_idle_task` only allocates and initialises a task.
     let idle = unsafe { alloc_idle_task() };
     if idle.is_null() {
@@ -541,9 +540,8 @@ pub unsafe extern "C" fn init_scheduler() -> i32 {
 
     crate::percpu::set_idle_for(0, idle);
     set_current_task(idle);
-    // SAFETY: boot-time writes to the scheduler globals, before interrupts are enabled.
-    unsafe { task_list_head = idle };
-    // SAFETY: as above.
+    set_task_list_head(idle);
+    // SAFETY: boot-time write to the scheduler tail pointer, before interrupts are enabled.
     unsafe { task_list_tail = idle };
 
     // SAFETY: `printk` takes a static NUL-terminated byte string.
@@ -646,8 +644,7 @@ pub(crate) fn push_empty_args(p: &ProcMeta, sp: &mut u64) {
 ///
 /// `t` must be null or a live `TaskStruct`, and the caller must hold `SCHEDULER_LOCK` (or be
 /// single-threaded).
-#[no_mangle]
-pub unsafe extern "C" fn task_set_state(
+pub fn task_set_state(
     t:         *mut TaskStruct,
     _old_state: u32,
     new_state:  u32,
@@ -690,8 +687,7 @@ pub unsafe extern "C" fn task_set_state(
 /// # Safety
 ///
 /// Must be called from task context with `SCHEDULER_LOCK` free.
-#[no_mangle]
-pub unsafe extern "C" fn task_park_state(blocked_state: u32) -> i32 {
+pub fn task_park_state(blocked_state: u32) -> i32 {
     let ns = match blocked_state {
         2 => TaskState::Sleeping,
         4 => TaskState::Waiting,
@@ -733,8 +729,7 @@ pub unsafe extern "C" fn task_park_state(blocked_state: u32) -> i32 {
 /// # Safety
 ///
 /// Must be called from a task context with `SCHEDULER_LOCK` free.
-#[no_mangle]
-pub unsafe extern "C" fn task_park_sigwait(set: u32) -> u32 {
+pub fn task_park_sigwait(set: u32) -> u32 {
     // `SCHEDULER_LOCK` is the scheduler's global spinlock; the caller must not hold it
     // (see # Safety).
     crate::sync::irq_spinlock_acquire(&raw mut SCHEDULER_LOCK);

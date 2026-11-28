@@ -16,24 +16,22 @@ use crate::task::{
 /// # Safety
 ///
 /// Must be called from kernel context with `SCHEDULER_LOCK` free.
-#[no_mangle]
-pub unsafe extern "C" fn task_kill(pid: u32) {
+pub fn task_kill(pid: u32) {
     // SAFETY: Delegates to `task_signal`, which takes `SCHEDULER_LOCK` itself.
-    unsafe {
+    
         if pid == 0 { return; }
         task_signal(pid, SIGKILL);
-    }
+    
 }
 
 /// # Safety
 ///
 /// Must be called from kernel context with `SCHEDULER_LOCK` free.
-#[no_mangle]
-pub unsafe extern "C" fn task_signal(pid: u32, signal: u32) {
+pub fn task_signal(pid: u32, signal: u32) {
     // `SCHEDULER_LOCK` is the scheduler's global spinlock; the caller must not hold it.
     irq_spinlock_acquire(&raw mut SCHEDULER_LOCK);
     // SAFETY: `task_signal_locked` requires `SCHEDULER_LOCK`, which is held here.
-    unsafe { task_signal_locked(pid, signal) };
+     task_signal_locked(pid, signal) ;
     // the lock was acquired above.
     irq_spinlock_release(&raw mut SCHEDULER_LOCK);
 }
@@ -47,8 +45,7 @@ pub unsafe extern "C" fn task_signal(pid: u32, signal: u32) {
 /// # Safety
 ///
 /// Must be called from kernel context with `SCHEDULER_LOCK` free.
-#[no_mangle]
-pub unsafe extern "C" fn task_signal_value(pid: u32, signal: u32, value: u32) {
+pub fn task_signal_value(pid: u32, signal: u32, value: u32) {
     // `SCHEDULER_LOCK` is the scheduler's global spinlock; the caller must not hold it.
     irq_spinlock_acquire(&raw mut SCHEDULER_LOCK);
     // SAFETY: `find_task_by_pid` walks the task list, which the lock makes stable.
@@ -63,7 +60,7 @@ pub unsafe extern "C" fn task_signal_value(pid: u32, signal: u32, value: u32) {
     }
     // SAFETY: `task_signal_locked` requires `SCHEDULER_LOCK`, held here, and
     // tolerates a pid that names no task (it simply finds nothing).
-    unsafe { task_signal_locked(pid, signal) };
+     task_signal_locked(pid, signal) ;
     // the lock was acquired above.
     irq_spinlock_release(&raw mut SCHEDULER_LOCK);
 }
@@ -81,14 +78,13 @@ pub unsafe extern "C" fn task_signal_value(pid: u32, signal: u32, value: u32) {
 /// signal word (`0` when no task is running).  Callable from the syscall path.
 pub fn signal_pending_current() -> u32 {
     // SAFETY: the caller is in task context with `SCHEDULER_LOCK` free.
-    unsafe { task_signal_pending_current() }
+     task_signal_pending_current() 
 }
 
 /// # Safety
 ///
 /// Must be called from a task context with `SCHEDULER_LOCK` free (it only reads).
-#[no_mangle]
-pub unsafe extern "C" fn task_signal_pending_current() -> u32 {
+pub fn task_signal_pending_current() -> u32 {
     let t = crate::task::current_task();
     if t.is_null() {
         return 0;
@@ -106,11 +102,10 @@ pub unsafe extern "C" fn task_signal_pending_current() -> u32 {
 /// # Safety
 ///
 /// Must be called with `SCHEDULER_LOCK` held.
-#[no_mangle]
-pub unsafe extern "C" fn task_signal_locked(pid: u32, signal: u32) {
+pub fn task_signal_locked(pid: u32, signal: u32) {
     // SAFETY: `task_list_head` is a scheduler-owned global, read with the caller's
     // `SCHEDULER_LOCK` held (see # Safety).
-    let head = unsafe { task_list_head };
+    let head = task_list_head();
     if head.is_null() || pid == 0 {
         return;
     }
@@ -176,15 +171,14 @@ pub unsafe extern "C" fn task_signal_locked(pid: u32, signal: u32) {
 /// # Safety
 ///
 /// Must be called from a task context with `SCHEDULER_LOCK` free.
-#[no_mangle]
-pub unsafe extern "C" fn task_signal_pgid(pgid: u32, signal: u32) {
+pub fn task_signal_pgid(pgid: u32, signal: u32) {
     if pgid == 0 {
         return;
     }
     // `SCHEDULER_LOCK` is the scheduler's global spinlock; the caller must not hold it.
     irq_spinlock_acquire(&raw mut SCHEDULER_LOCK);
     // SAFETY: `task_list_head` is a scheduler-owned global, read under `SCHEDULER_LOCK`.
-    let mut t = unsafe { task_list_head };
+    let mut t = task_list_head();
     while !t.is_null() {
         // SAFETY: `t` is a live task on the list.
         let next = unsafe { (*t).next };
@@ -197,7 +191,7 @@ pub unsafe extern "C" fn task_signal_pgid(pgid: u32, signal: u32) {
                 // SAFETY: `t` is live.
                 let t_pid = unsafe { (*t).pid };
                 // SAFETY: `t` is live and the lock is held.
-                unsafe { task_signal_locked(t_pid, signal) };
+                 task_signal_locked(t_pid, signal) ;
             }
         }
         t = next;
@@ -213,8 +207,7 @@ pub unsafe extern "C" fn task_signal_pgid(pgid: u32, signal: u32) {
 /// # Safety
 ///
 /// Must be called from a task context with `SCHEDULER_LOCK` free.
-#[no_mangle]
-pub unsafe extern "C" fn task_signal_group(except_pid: u32, signal: u32) {
+pub fn task_signal_group(except_pid: u32, signal: u32) {
     let cur = crate::task::current_task();
     if cur.is_null() {
         return;
@@ -231,7 +224,7 @@ pub unsafe extern "C" fn task_signal_group(except_pid: u32, signal: u32) {
     // `SCHEDULER_LOCK` is the scheduler's global spinlock; the caller must not hold it.
     irq_spinlock_acquire(&raw mut SCHEDULER_LOCK);
     // SAFETY: `task_list_head` is a scheduler-owned global, read under `SCHEDULER_LOCK`.
-    let mut t = unsafe { task_list_head };
+    let mut t = task_list_head();
     while !t.is_null() {
         // SAFETY: `t` is a live task on the list.
         let next = unsafe { (*t).next };
@@ -244,7 +237,7 @@ pub unsafe extern "C" fn task_signal_group(except_pid: u32, signal: u32) {
             let t_pid = unsafe { (*t).pid };
             if t_pid != except_pid && t_tgid == tgid {
                 // SAFETY: `t` is live and the lock is held.
-                unsafe { task_signal_locked(t_pid, signal) };
+                 task_signal_locked(t_pid, signal) ;
             }
         }
         t = next;
@@ -256,8 +249,7 @@ pub unsafe extern "C" fn task_signal_group(except_pid: u32, signal: u32) {
 /// # Safety
 ///
 /// `t` must be null or a live `TaskStruct`; must be called from kernel context.
-#[no_mangle]
-pub unsafe extern "C" fn task_handle_signals(t: *mut TaskStruct) {
+pub fn task_handle_signals(t: *mut TaskStruct) {
     if t.is_null() {
         return;
     }
@@ -287,7 +279,7 @@ pub unsafe extern "C" fn task_handle_signals(t: *mut TaskStruct) {
         // SAFETY: `t` is the live task being delivered to; this is its context.
         unsafe { crate::task::clear_child_tid_on_exit(t) };
         // SAFETY: signalling the parent requires `SCHEDULER_LOCK`, held by the caller.
-        unsafe { task_signal_locked(parent_pid, SIGCHLD) };
+         task_signal_locked(parent_pid, SIGCHLD) ;
         // Same invariant as the terminating-signal path below: a task killed by
         // SIGKILL also never runs `sched_task_exit`, so its file descriptions
         // (pipe/socket ends) have to go away here or they linger until reap.
@@ -305,7 +297,7 @@ pub unsafe extern "C" fn task_handle_signals(t: *mut TaskStruct) {
         // SAFETY: `t` is live.
         unsafe { notify_parent_of_stop(t) };
         // SAFETY: yields the CPU; the scheduler's lock protocol is respected by `schedule`.
-        unsafe { crate::mlfq::schedule() };
+         crate::mlfq::schedule() ;
         return;
     }
 
@@ -350,7 +342,7 @@ unsafe fn notify_parent_of_stop(t: *mut TaskStruct) {
     irq_spinlock_acquire(&raw mut SCHEDULER_LOCK);
     if parent_pid != 0 {
         // SAFETY: signalling the parent requires the lock, which is held here.
-        unsafe { task_signal_locked(parent_pid, SIGCHLD) };
+         task_signal_locked(parent_pid, SIGCHLD) ;
         let parent = find_task_by_pid(parent_pid);
         if !parent.is_null() {
             // SAFETY: `parent` is a live task (non-null checked here).
@@ -436,14 +428,14 @@ fn handle_signal_bit(
         // SAFETY: `t` is the live task being delivered to; this is its context.
         unsafe { crate::task::clear_child_tid_on_exit(t) };
         // SAFETY: signalling the parent requires `SCHEDULER_LOCK`, held by the caller.
-        unsafe { task_signal_locked(parent_pid, SIGCHLD) };
+         task_signal_locked(parent_pid, SIGCHLD) ;
         // A terminating signal ends the whole process, not just this thread:
         // kill the rest of the group so blocked joiners/workers do not survive.
         // SAFETY: `t` is live.
         let t_pid = unsafe { (*t).pid };
         // SAFETY: `t_pid` is this live task's pid; `task_signal_group` takes the
         // scheduler lock itself (the caller holds none).
-        unsafe { task_signal_group(t_pid, SIGKILL) };
+         task_signal_group(t_pid, SIGKILL) ;
         // A task killed by a signal never runs `sched_task_exit`, so its file
         // descriptions have to be released here too: otherwise the pipe/socket
         // ends it held stay open until its parent reaps it, which is exactly what
@@ -460,8 +452,7 @@ fn handle_signal_bit(
 /// # Safety
 ///
 /// `t` must be null or a live `TaskStruct`; must be called from kernel context.
-#[no_mangle]
-pub unsafe extern "C" fn task_sigaction(
+pub fn task_sigaction(
     t:       *mut TaskStruct,
     signum:  u32,
     handler: u64,
@@ -507,8 +498,7 @@ pub unsafe extern "C" fn task_sigaction(
 ///
 /// `t` must be null or a live `TaskStruct`; `set`/`oldset` must be null or point to a live
 /// `u32`.
-#[no_mangle]
-pub unsafe extern "C" fn task_sigprocmask(
+pub fn task_sigprocmask(
     t:      *mut TaskStruct,
     how:    i32,
     set:    *const u32,
@@ -548,8 +538,7 @@ pub unsafe extern "C" fn task_sigprocmask(
 ///
 /// Must be called with `SCHEDULER_LOCK` free; it takes the lock itself inside the timer-wheel
 /// path.
-#[no_mangle]
-pub unsafe extern "C" fn task_check_timers() {
+pub fn task_check_timers() {
     timer_wheel::timer_wheel_tick();
     check_alarm_timers();
 }
@@ -561,7 +550,7 @@ fn check_alarm_timers() {
     irq_spinlock_acquire(&raw mut SCHEDULER_LOCK);
 
     // SAFETY: `task_list_head` is a scheduler-owned global, read under `SCHEDULER_LOCK`.
-    let mut cur = unsafe { task_list_head };
+    let mut cur = task_list_head();
     while !cur.is_null() {
         // SAFETY: `cur` is a live task on the task list (the lock is held).
         let next = unsafe { (*cur).next };

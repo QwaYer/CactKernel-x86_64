@@ -256,14 +256,13 @@ pub fn timer_wheel_tick() {
 /// caller is), so crates that must not write `unsafe` can sleep.
 pub fn sleep_ticks(ticks: u32) {
     // SAFETY: the caller is a task context with `SCHEDULER_LOCK` free.
-    unsafe { sched_sleep_ticks(ticks) };
+     sched_sleep_ticks(ticks) ;
 }
 
 /// # Safety
 ///
 /// Must be called from a task context (a current task exists) with `SCHEDULER_LOCK` free.
-#[no_mangle]
-pub unsafe extern "C" fn sched_sleep_ticks(ticks: u32) {
+pub fn sched_sleep_ticks(ticks: u32) {
     // `SCHEDULER_LOCK` is the scheduler's global spinlock; the caller must not hold it
     // (see # Safety).
     irq_spinlock_acquire(&raw mut SCHEDULER_LOCK);
@@ -290,7 +289,7 @@ pub unsafe extern "C" fn sched_sleep_ticks(ticks: u32) {
         irq_spinlock_release(&raw mut SCHEDULER_LOCK);
         // SAFETY: `schedule` is the core switch routine, called with the lock free;
         // `sched_park_prev` leaves a Zombie task unqueued, so it does not come back.
-        unsafe { crate::mlfq::schedule() };
+         crate::mlfq::schedule() ;
         return;
     }
 
@@ -311,5 +310,5 @@ pub unsafe extern "C" fn sched_sleep_ticks(ticks: u32) {
 
     // SAFETY: `schedule` is the scheduler's core switch routine, called here as the documented
     // sleep path under no held lock.
-    unsafe { crate::mlfq::schedule() };
+     crate::mlfq::schedule() ;
 }

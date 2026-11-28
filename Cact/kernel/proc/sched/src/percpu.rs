@@ -295,22 +295,19 @@ pub fn schedule_guard() -> &'static AtomicU32 {
 }
 
 /// Address of this CPU's `current_task` slot, backing the C `current_task` macro.
-#[no_mangle]
-pub extern "C" fn cact_current_task_slot() -> *mut *mut TaskStruct {
+pub fn cact_current_task_slot() -> *mut *mut TaskStruct {
     // SAFETY: `slot` addresses a live `CPU_SCHED` entry; the field's address is stable for the
     // program's lifetime, and only this CPU stores through it.
     unsafe { &mut (*slot(this_cpu())).current }
 }
 
 /// Value of this CPU's `current_task`, for foreign crates (`rust_mm`, `cact_sync`).
-#[no_mangle]
-pub extern "C" fn cact_current_task_get() -> *mut TaskStruct {
+pub fn cact_current_task_get() -> *mut TaskStruct {
     current()
 }
 
 /// Address of this CPU's `fpu_owner` slot, backing the C `fpu_owner` macro.
-#[no_mangle]
-pub extern "C" fn cact_fpu_owner_slot() -> *mut *mut TaskStruct {
+pub fn cact_fpu_owner_slot() -> *mut *mut TaskStruct {
     // SAFETY: as for `cact_current_task_slot`, for the `fpu_owner` field.
     unsafe { &mut (*slot(this_cpu())).fpu_owner }
 }
@@ -336,8 +333,7 @@ pub fn block_ptr(cpu: usize) -> *mut CpuSched {
 /// Set `cpu`'s SYSCALL entry stack (the ring-0 stack its `syscall` traps onto).
 /// Backs the `%gs:8` read in `syscall_entry`; replaced the old `.boot.data`
 /// table, which only existed because the stub had no base register to index by.
-#[no_mangle]
-pub extern "C" fn syscall_set_cpu_esp0(cpu: u32, esp0: u64) {
+pub fn syscall_set_cpu_esp0(cpu: u32, esp0: u64) {
     if (cpu as usize) < MAX_CPUS {
         // SAFETY: `cpu < MAX_CPUS`, so the store lands inside the live `CPU_SCHED` array; the
         // caller targets another core's slot only while that core is being brought up.
@@ -346,8 +342,7 @@ pub extern "C" fn syscall_set_cpu_esp0(cpu: u32, esp0: u64) {
 }
 
 /// Set the calling CPU's SYSCALL entry stack.
-#[no_mangle]
-pub extern "C" fn syscall_set_esp0(esp: u64) {
+pub fn syscall_set_esp0(esp: u64) {
     // SAFETY: `slot` addresses this CPU's live `CPU_SCHED` entry.
     unsafe { (*slot(this_cpu())).esp0 = esp };
 }
@@ -356,8 +351,7 @@ pub extern "C" fn syscall_set_esp0(esp: u64) {
 /// `IA32_KERNEL_GS_BASE`, and stamp its `self_index`.  Takes an explicit index
 /// because it runs *before* `%gs` exists on that core (so `this_cpu()` cannot be
 /// used); must run before the core can take a SYSCALL or a ring-3 fault.
-#[no_mangle]
-pub extern "C" fn percpu_gs_init(cpu: u32) {
+pub fn percpu_gs_init(cpu: u32) {
     if (cpu as usize) >= MAX_CPUS {
         return;
     }

@@ -162,8 +162,7 @@ static mut SMP_READY: bool = false;
 
 
 /// Read a worker's raw online flag (no energy locks).
-#[no_mangle]
-pub extern "C" fn smp_cpu_online(cpu: u32) -> i32 {
+pub fn smp_cpu_online(cpu: u32) -> i32 {
     if (cpu as usize) >= MAX_CPUS {
         return 0;
     }
@@ -356,8 +355,7 @@ fn read_info(off: usize) -> u32 {
 /// with paging enabled. The cpu index is passed by the BSP through the
 /// trampoline info block; no energy/per-CPU state is touched until the
 /// per-CPU GDT/TSS and shared IDT are installed.
-#[no_mangle]
-pub extern "C" fn smp_ap_entry() -> ! {
+pub fn smp_ap_entry() -> ! {
     let cpu = read_info(INFO_CPU) as usize;
     // Acknowledge that the trampoline info block has been consumed so the BSP
     // may safely re-stamp 0x8000 for the next worker.
@@ -445,7 +443,7 @@ pub extern "C" fn smp_ap_entry() -> ! {
         if WORKERS_RUN_TASKS {
             // SAFETY: `schedule` is the scheduler switch routine; this CPU's
             // GDT/TSS/IDT and per-CPU scheduler state are installed.
-            unsafe { crate::mlfq::schedule() };
+             crate::mlfq::schedule() ;
         }
         let _ = cstate::energy_cstate_idle(cpu as u32);
     }
@@ -476,15 +474,14 @@ fn stage_trampoline() -> i32 {
     write_volatile((TRAMP_ADDR as usize + INFO_STACK) as *mut u64, 0);
     write_volatile((TRAMP_ADDR as usize + INFO_CPU) as *mut u32, 0);
     write_volatile((TRAMP_ADDR as usize + INFO_ACK) as *mut u32, 0);
-    let entry = (smp_ap_entry as extern "C" fn() -> !) as usize as u64;
+    let entry = (smp_ap_entry as fn() -> !) as usize as u64;
     write_volatile((TRAMP_ADDR as usize + INFO_ENTRY) as *mut u64, entry);
     0
 }
 
 /// Wake every present worker core. Returns 0 on success (a core that fails
 /// to come up is reported through the energy table as still offline).
-#[no_mangle]
-pub extern "C" fn smp_init() -> i32 {
+pub fn smp_init() -> i32 {
     // SAFETY: `smp_init` runs once on the BSP during single-threaded boot bring-up, so nothing
     // else can be reading or writing the `SMP_READY` static concurrently.
     unsafe {
@@ -763,14 +760,13 @@ static SUSPENDED_WORKERS: AtomicU64 = AtomicU64::new(0);
 ///
 /// A no-op when already there; otherwise the task is re-homed onto core 0 via
 /// the scheduler's migrate hint and reschedules until it lands there.
-#[no_mangle]
-pub extern "C" fn smp_migrate_to_master() {
+pub fn smp_migrate_to_master() {
     while crate::percpu::this_cpu() != 0 {
         crate::percpu::set_migrate_target(crate::percpu::this_cpu(), 0);
         // SAFETY: `schedule` is the scheduler switch routine, called from task
         // context with no lock held; the pending target re-homes this task on
         // core 0, where this call returns.
-        unsafe { crate::mlfq::schedule() };
+         crate::mlfq::schedule() ;
     }
 }
 
@@ -784,8 +780,7 @@ pub extern "C" fn smp_migrate_to_master() {
 /// when one could not be parked in time; on failure the cores already parked
 /// are brought back, leaving the machine exactly as it was, and the caller must
 /// abort the suspend.
-#[no_mangle]
-pub extern "C" fn smp_suspend_workers() -> i32 {
+pub fn smp_suspend_workers() -> i32 {
     let present = energy::energy_core_count_present();
     let mut mask: u64 = 0;
     let mut cpu = 1u32;
@@ -846,8 +841,7 @@ fn evacuate_and_offline(cpu: u32) -> i32 {
 /// C-facing: re-online the worker cores parked by [`smp_suspend_workers`] after
 /// the machine wakes (each re-runs the boot trampoline, rebuilding its per-CPU
 /// LAPIC, tick and MSRs).  A no-op when nothing was parked.
-#[no_mangle]
-pub extern "C" fn smp_resume_workers() {
+pub fn smp_resume_workers() {
     let mask = SUSPENDED_WORKERS.swap(0, Ordering::SeqCst);
     if mask == 0 {
         return;
@@ -911,8 +905,7 @@ static BOOT_COMPLETE: AtomicU32 = AtomicU32::new(0);
 /// Called from the C boot path after the bootstrap thread exists and before the
 /// boot core surrenders to the scheduler (`sti`): from here on the worker cores
 /// may dispatch and run tasks.
-#[no_mangle]
-pub extern "C" fn sched_boot_complete() {
+pub fn sched_boot_complete() {
     BOOT_COMPLETE.store(1, Ordering::Release);
 }
 
@@ -924,8 +917,7 @@ pub fn boot_complete() -> bool {
 
 /// Current CPU index derived from the loaded TSS selector
 /// (slot = TSS_SLOT + TSS_SLOTS * cpu, and each descriptor spans two slots).
-#[no_mangle]
-pub extern "C" fn smp_self_cpu() -> i32 {
+pub fn smp_self_cpu() -> i32 {
     let sel: u16;
     // SAFETY: `str` only copies the current task-register selector into an output register; it
     // reads and writes no memory and does not touch the stack.  %str is 16 bits wide, and the

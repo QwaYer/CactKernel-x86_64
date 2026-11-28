@@ -48,27 +48,23 @@ const TICK_MS: u32 = 10;
 // ---------------------------------------------------------------------------
 
 /// Estimated cycles of the work queued for a core.
-#[no_mangle]
-pub extern "C" fn energy_decision_work_cycles(queue_len: u32, ipl: u32) -> u64 {
+pub fn energy_decision_work_cycles(queue_len: u32, ipl: u32) -> u64 {
     model::work_cycles(queue_len, ipl)
 }
 
 /// Benefit of waking a core to drain `queue_len` tasks (plan formula, scaled).
-#[no_mangle]
-pub extern "C" fn energy_decision_benefit(queue_len: u32, ipl: u32) -> u64 {
+pub fn energy_decision_benefit(queue_len: u32, ipl: u32) -> u64 {
     model::benefit(queue_len, ipl)
 }
 
 /// Energy cost of a transition into `state`: wakeup + cache-harm.
-#[no_mangle]
-pub extern "C" fn energy_decision_cost(state: u32) -> u64 {
+pub fn energy_decision_cost(state: u32) -> u64 {
     model::cost(state)
 }
 
 /// Should a core currently in `state` be woken?  Applies the plan's
 /// benefit/cost formula and the trend-based proactive rule.
-#[no_mangle]
-pub extern "C" fn energy_decision_should_wake(
+pub fn energy_decision_should_wake(
     state: u32,
     queue_len: u32,
     ipl: u32,
@@ -79,8 +75,7 @@ pub extern "C" fn energy_decision_should_wake(
 }
 
 /// Should an idle core be pushed into a deeper C-state?
-#[no_mangle]
-pub extern "C" fn energy_decision_should_sleep(load_permille: u32, idle_ms: u32) -> i32 {
+pub fn energy_decision_should_sleep(load_permille: u32, idle_ms: u32) -> i32 {
     model::should_sleep(load_permille, idle_ms)
 }
 
@@ -138,8 +133,7 @@ fn wake_selected(want: &[bool; MAX_CORES]) {
 
 /// One evaluation pass. Called from the scheduler tick on the master core.
 /// Scans online worker cores and issues IPI_HALT / IPI_WAKEUP.
-#[no_mangle]
-pub extern "C" fn energy_decision_tick() {
+pub fn energy_decision_tick() {
     // Only a multi-core configuration has workers to drive.
     if energy::energy_core_count_online() <= 1 {
         return;
@@ -224,8 +218,7 @@ pub extern "C" fn energy_decision_tick() {
     }
 }
 
-#[no_mangle]
-pub extern "C" fn energy_decision_init() -> i32 {
+pub fn energy_decision_init() -> i32 {
     0
 }
 
@@ -262,8 +255,7 @@ const MIN_ONLINE_CORES: u32 = 2;
 /// block the timer ISR).  Brings an offlined worker back when queued work has
 /// no online core free, otherwise parks a long-idle worker while capacity is in
 /// excess.  At most one transition per pass.
-#[no_mangle]
-pub extern "C" fn energy_core_manage() {
+pub fn energy_core_manage() {
     // Bring one offlined worker back when there is work and every online worker
     // is busy (C0); a parked core is otherwise invisible to the tick's scan.
     if mlfq::mlfq_runnable_count() != 0 {

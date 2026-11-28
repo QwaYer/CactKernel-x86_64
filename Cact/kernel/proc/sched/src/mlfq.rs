@@ -97,8 +97,7 @@ static REAP_COUNTER: AtomicU32 = AtomicU32::new(0);
 static CTXT: AtomicU64 = AtomicU64::new(0);
 
 /// Context switches since boot (Linux /proc/stat `ctxt`).
-#[no_mangle]
-pub extern "C" fn sched_ctxt_count() -> u64 {
+pub fn sched_ctxt_count() -> u64 {
     CTXT.load(Ordering::Relaxed)
 }
 
@@ -201,8 +200,7 @@ pub unsafe fn mlfq_enqueue_on_locked(task: *mut TaskStruct, level: u32, cpu: usi
 /// # Safety
 ///
 /// `task` must be null or a live `TaskStruct`, and the caller must hold `SCHEDULER_LOCK`.
-#[no_mangle]
-pub unsafe extern "C" fn sched_mlfq_enqueue_locked(task: *mut TaskStruct, level: u32) {
+pub fn sched_mlfq_enqueue_locked(task: *mut TaskStruct, level: u32) {
     // SAFETY: forwards this function's contract (live `task`, lock held) to the Rust helper.
     unsafe { mlfq_enqueue_locked(task, level) };
 }
@@ -433,8 +431,7 @@ unsafe fn park_enqueue(prev: *mut TaskStruct, migrate_to: u32) {
 ///
 /// `prev` must be null or the live `TaskStruct` whose `esp` `switch_to` has
 /// just saved; the caller must not hold `SCHEDULER_LOCK`.
-#[no_mangle]
-pub unsafe extern "C" fn sched_park_prev(prev: *mut TaskStruct) {
+pub fn sched_park_prev(prev: *mut TaskStruct) {
     if prev.is_null() {
         return;
     }
@@ -511,8 +508,7 @@ pub unsafe extern "C" fn sched_park_prev(prev: *mut TaskStruct) {
 /// Must be called from a task context with the scheduler free on this CPU; the
 /// `SCHEDULE_IN_PROGRESS` guard makes a re-entrant call a no-op. It switches kernel stacks and
 /// returns only when this task is scheduled again.
-#[no_mangle]
-pub unsafe extern "C" fn schedule() {
+pub fn schedule() {
     if crate::percpu::schedule_guard()
         .compare_exchange(0, 1, Ordering::Acquire, Ordering::Relaxed)
         .is_err()
@@ -532,7 +528,7 @@ pub unsafe extern "C" fn schedule() {
 
     if REAP_COUNTER.fetch_add(1, Ordering::Relaxed) % 128 == 127 {
         // SAFETY: reaps zombie tasks; the scheduler runs single-threaded per CPU here.
-        unsafe { crate::task::task_reap() };
+         crate::task::task_reap() ;
     }
 
     // `SCHEDULER_LOCK` is the scheduler's global spinlock and `schedule` is entered
@@ -542,7 +538,7 @@ pub unsafe extern "C" fn schedule() {
     // SAFETY: `current_task` is a scheduler-owned global, read under `SCHEDULER_LOCK`.
     let prev = crate::task::current_task();
     // SAFETY: `task_list_head` is a scheduler-owned global, read under `SCHEDULER_LOCK`.
-    let head = unsafe { crate::task::task_list_head };
+    let head = crate::task::task_list_head();
     if prev.is_null() || head.is_null() {
         // the lock was acquired above.
         irq_spinlock_release(&raw mut SCHEDULER_LOCK);
@@ -559,7 +555,7 @@ pub unsafe extern "C" fn schedule() {
         let parent_pid = unsafe { (*prev_proc).parent_pid };
         if parent_pid != 0 {
             // SAFETY: signals the parent while `SCHEDULER_LOCK` is held.
-            unsafe { crate::task::task_signal_locked(parent_pid, crate::task::SIGCHLD) };
+             crate::task::task_signal_locked(parent_pid, crate::task::SIGCHLD) ;
             let parent = crate::task::find_task_by_pid(parent_pid);
             if !parent.is_null() {
                 // SAFETY: `parent` is a live task (non-null checked here).
@@ -722,7 +718,7 @@ pub unsafe extern "C" fn schedule() {
     let cur = crate::task::current_task();
     if !cur.is_null() {
         // SAFETY: `cur` is the live task now running.
-        unsafe { crate::task::task_handle_signals(cur) };
+         crate::task::task_handle_signals(cur) ;
         // A pending terminating signal marks the freshly-resumed task `Zombie`
         // here.  Returning to our caller would carry a `Zombie` task back to
         // ring 3 (or into an interrupt epilogue), so switch away again: the task
@@ -733,7 +729,7 @@ pub unsafe extern "C" fn schedule() {
         if now_zombie {
             // SAFETY: `schedule` is re-entered here with the lock free; its `schedule_guard`
             // was cleared before the switch above, so this is a fresh entry.
-            unsafe { schedule() };
+             schedule() ;
         }
     }
 }
@@ -788,8 +784,7 @@ fn wake_expired_sleepers() {
 /// # Safety
 ///
 /// Must be called only from the timer interrupt path, with the scheduler lock free.
-#[no_mangle]
-pub unsafe extern "C" fn on_timer_tick() {
+pub fn on_timer_tick() {
     // Global scheduler state (queues, boost, timer wheel, governor) is owned by
     // the master core; worker cores run only the per-CPU parts of the tick.
     let me = crate::percpu::this_cpu();
@@ -854,7 +849,7 @@ pub unsafe extern "C" fn on_timer_tick() {
     // Global timekeeping (the timer wheel) is advanced on the master core only.
     if me == 0 {
         // SAFETY: expires per-task timers; the scheduler state is reachable from the timer path.
-        unsafe { crate::task::task_check_timers() };
+         crate::task::task_check_timers() ;
     }
     crate::task::task_check_kernel_stack();
 
@@ -862,7 +857,7 @@ pub unsafe extern "C" fn on_timer_tick() {
     let live = crate::task::current_task();
     if !live.is_null() {
         // SAFETY: `live` is the live task now running.
-        unsafe { crate::task::task_handle_signals(live) };
+         crate::task::task_handle_signals(live) ;
         // A terminating signal acted on above marks the *running* task `Zombie`
         // while it is still on this CPU.  It must not be left to run on into
         // userspace, so force the switch now instead of waiting for the next
@@ -886,7 +881,7 @@ pub unsafe extern "C" fn on_timer_tick() {
     if need_preempt {
         // SAFETY: `schedule` is the scheduler's core switch routine, called here with the lock
         // free.
-        unsafe { schedule() };
+         schedule() ;
     }
 }
 
@@ -894,8 +889,7 @@ pub unsafe extern "C" fn on_timer_tick() {
 ///
 /// `task` must be null or a live `TaskStruct`, and the caller must not already hold
 /// `SCHEDULER_LOCK`.
-#[no_mangle]
-pub unsafe extern "C" fn mlfq_wake_task(task: *mut TaskStruct) {
+pub fn mlfq_wake_task(task: *mut TaskStruct) {
     if task.is_null() {
         return;
     }
@@ -966,8 +960,7 @@ pub unsafe fn mlfq_wake_task_locked(task: *mut TaskStruct) {
 /// # Safety
 ///
 /// `task` must be null or a live `TaskStruct`, and the caller must hold `SCHEDULER_LOCK`.
-#[no_mangle]
-pub unsafe extern "C" fn sched_mlfq_wake_task_locked(task: *mut TaskStruct) {
+pub fn sched_mlfq_wake_task_locked(task: *mut TaskStruct) {
     // SAFETY: Thin C shim: the caller holds `SCHEDULER_LOCK` and passes a live task pointer.
     unsafe {
         mlfq_wake_task_locked(task);

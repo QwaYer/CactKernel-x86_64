@@ -21,15 +21,14 @@ use crate::task::{
 /// (a `'static` kernel function).
 pub fn spawn(entry_point: *const c_void) -> *mut TaskStruct {
     // SAFETY: `entry_point` points at a `'static` kernel function.
-    unsafe { create_task(entry_point) }
+     create_task(entry_point) 
 }
 
 /// # Safety
 ///
 /// `entry_point` must be a valid kernel entry trampoline for a new task; must be called with
 /// interrupts disabled or the scheduler lock free.
-#[no_mangle]
-pub unsafe extern "C" fn create_task(entry_point: *const c_void) -> *mut TaskStruct {
+pub fn create_task(entry_point: *const c_void) -> *mut TaskStruct {
     let t = cact_mm::kmalloc(core::mem::size_of::<TaskStruct>()) as *mut TaskStruct;
     if t.is_null() {
         return ptr::null_mut();
@@ -249,8 +248,7 @@ fn create_user_task_internal(entry_point: *const c_void, add_to_list: bool) -> *
 /// # Safety
 ///
 /// `entry_point` must point to a valid user entry stub; must be called from kernel context.
-#[no_mangle]
-pub unsafe extern "C" fn create_user_task(entry_point: *const c_void) -> *mut TaskStruct {
+pub fn create_user_task(entry_point: *const c_void) -> *mut TaskStruct {
     create_user_task_internal(entry_point, true)
 }
 
@@ -258,8 +256,7 @@ pub unsafe extern "C" fn create_user_task(entry_point: *const c_void) -> *mut Ta
 ///
 /// `entry` must be a valid user entry point, `pd` a live page directory, and `tracker` a live
 /// `ProcPageTracker`.
-#[no_mangle]
-pub unsafe extern "C" fn create_task_with_entry(
+pub fn create_task_with_entry(
     entry:   *const c_void,
     pd:      *mut u64,
     tracker: *mut ProcPageTracker,
@@ -275,7 +272,7 @@ pub unsafe extern "C" fn create_task_with_entry(
     let p = unsafe { &mut *t_ref.proc };
 
     // SAFETY: `pd` is the caller's live address space (see # Safety).
-    let shared = unsafe { proc_shared_alloc(pd) };
+    let shared =  proc_shared_alloc(pd) ;
     if shared.is_null() {
         // SAFETY: `p.stack_base` is this task's live kernel stack.
         unsafe { kstack_free(p.stack_base) };
@@ -324,7 +321,7 @@ pub unsafe extern "C" fn create_task_with_entry(
     unsafe { *rsp_slot = sp };
 
     // SAFETY: `t_ref` is live; installing its sigreturn trampoline is part of creation.
-    unsafe { task_setup_sigreturn(t_ref as *mut TaskStruct) };
+     task_setup_sigreturn(t_ref as *mut TaskStruct) ;
 
     // `SCHEDULER_LOCK` is the scheduler's global spinlock.
     irq_spinlock_acquire(&raw mut SCHEDULER_LOCK);
@@ -341,8 +338,7 @@ pub unsafe extern "C" fn create_task_with_entry(
 /// # Safety
 ///
 /// `path` must be a valid NUL-terminated path string in kernel memory.
-#[no_mangle]
-pub unsafe extern "C" fn create_elf_task(path: *const u8) -> *mut TaskStruct {
+pub fn create_elf_task(path: *const u8) -> *mut TaskStruct {
     let pd = vmm_create_address_space();
     if pd.is_null() {
         return ptr::null_mut();
@@ -364,7 +360,7 @@ pub unsafe extern "C" fn create_elf_task(path: *const u8) -> *mut TaskStruct {
     // The thread group's shared state: refcount 1, the address space owns the
     // page tracker.  The ELF loader files every image page into `shared.mm`.
     // SAFETY: `pd` is the address space created above and owned here.
-    let shared = unsafe { proc_shared_alloc(pd) };
+    let shared =  proc_shared_alloc(pd) ;
     if shared.is_null() {
         // SAFETY: `p.stack_base` is this task's live kernel stack.
         unsafe { kstack_free(p.stack_base) };
@@ -501,7 +497,7 @@ pub unsafe extern "C" fn create_elf_task(path: *const u8) -> *mut TaskStruct {
     unsafe { *rsp_slot = sp };
 
     // SAFETY: `t_ref` is live; installing its sigreturn trampoline is part of creation.
-    unsafe { task_setup_sigreturn(t_ref as *mut TaskStruct) };
+     task_setup_sigreturn(t_ref as *mut TaskStruct) ;
 
     // `SCHEDULER_LOCK` is the scheduler's global spinlock.
     irq_spinlock_acquire(&raw mut SCHEDULER_LOCK);

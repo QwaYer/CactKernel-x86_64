@@ -10,8 +10,7 @@ use crate::task::TaskStruct;
 /// # Safety
 ///
 /// `t` must be null or a live task whose `page_directory` is a valid page directory.
-#[no_mangle]
-pub unsafe extern "C" fn task_setup_sigreturn(t: *mut TaskStruct) {
+pub fn task_setup_sigreturn(t: *mut TaskStruct) {
     if t.is_null() {
         return;
     }

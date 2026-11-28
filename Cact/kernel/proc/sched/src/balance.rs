@@ -108,16 +108,14 @@ fn wake_destination(dst: u32) {
 // C ABI
 // ---------------------------------------------------------------------------
 
-#[no_mangle]
-pub extern "C" fn energy_balance_init() -> i32 {
+pub fn energy_balance_init() -> i32 {
     state().initialized = true;
     LAST_ATTEMPT_TICK.store(0, Ordering::SeqCst);
     0
 }
 
 /// Largest load spread between any two online cores (per-mille).
-#[no_mangle]
-pub extern "C" fn energy_balance_imbalance_permille() -> u32 {
+pub fn energy_balance_imbalance_permille() -> u32 {
     let mut min_load = u32::MAX;
     let mut max_load = 0u32;
 
@@ -151,8 +149,7 @@ pub extern "C" fn energy_balance_imbalance_permille() -> u32 {
 /// destination if it is asleep.  `pid == 0` moves whatever `src` has queued
 /// first (the balancer's case); a non-zero `pid` moves that task and fails
 /// unless it is ready on `src`.  Returns 0 on success, -1 otherwise.
-#[no_mangle]
-pub extern "C" fn energy_balance_migrate(src: u32, dst: u32, pid: u32) -> i32 {
+pub fn energy_balance_migrate(src: u32, dst: u32, pid: u32) -> i32 {
     if src == dst
         || src as usize >= MAX_CORES
         || dst as usize >= MAX_CORES
@@ -187,8 +184,7 @@ pub extern "C" fn energy_balance_migrate(src: u32, dst: u32, pid: u32) -> i32 {
 }
 
 /// One load-balancing pass on the master core (every scheduler tick).
-#[no_mangle]
-pub extern "C" fn energy_balance_tick() {
+pub fn energy_balance_tick() {
     if !state().initialized {
         return;
     }

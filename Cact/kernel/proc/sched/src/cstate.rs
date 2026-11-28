@@ -160,8 +160,7 @@ fn mwait_idle(hint: u32) {
 ///
 /// Must be called during single-threaded boot bring-up (the `_CST` probe), before
 /// any worker core runs.
-#[no_mangle]
-pub unsafe extern "C" fn energy_cstate_configure(
+pub fn energy_cstate_configure(
     state: u32,
     available: i32,
     latency_us: u32,
@@ -183,8 +182,7 @@ pub unsafe extern "C" fn energy_cstate_configure(
 // C ABI
 // ---------------------------------------------------------------------------
 
-#[no_mangle]
-pub extern "C" fn energy_cstate_init() -> i32 {
+pub fn energy_cstate_init() -> i32 {
     if *init_done() {
         return 0;
     }
@@ -199,40 +197,35 @@ pub extern "C" fn energy_cstate_init() -> i32 {
     0
 }
 
-#[no_mangle]
-pub extern "C" fn energy_cstate_available(state: u32) -> i32 {
+pub fn energy_cstate_available(state: u32) -> i32 {
     if !cstate_in_range(state) {
         return 0;
     }
     cstates()[state as usize].available as i32
 }
 
-#[no_mangle]
-pub extern "C" fn energy_cstate_latency_us(state: u32) -> u32 {
+pub fn energy_cstate_latency_us(state: u32) -> u32 {
     if !cstate_in_range(state) {
         return 0;
     }
     cstates()[state as usize].latency_us
 }
 
-#[no_mangle]
-pub extern "C" fn energy_cstate_min_residency_us(state: u32) -> u32 {
+pub fn energy_cstate_min_residency_us(state: u32) -> u32 {
     if !cstate_in_range(state) {
         return 0;
     }
     cstates()[state as usize].min_residency_us
 }
 
-#[no_mangle]
-pub extern "C" fn energy_cstate_wakeup_energy(state: u32) -> u32 {
+pub fn energy_cstate_wakeup_energy(state: u32) -> u32 {
     if !cstate_in_range(state) {
         return 0;
     }
     cstates()[state as usize].wakeup_energy
 }
 
-#[no_mangle]
-pub extern "C" fn energy_cstate_cache_harm_energy(state: u32) -> u32 {
+pub fn energy_cstate_cache_harm_energy(state: u32) -> u32 {
     if !cstate_in_range(state) {
         return 0;
     }
@@ -241,8 +234,7 @@ pub extern "C" fn energy_cstate_cache_harm_energy(state: u32) -> u32 {
 
 /// Validate and perform a role-aware transition of `cpu` to `state`.
 /// This updates the recorded C-state; it does not put the CPU to sleep.
-#[no_mangle]
-pub extern "C" fn energy_cstate_enter(cpu: u32, state: u32) -> i32 {
+pub fn energy_cstate_enter(cpu: u32, state: u32) -> i32 {
     if !cstate_in_range(state) || !cstates()[state as usize].available {
         return -1;
     }
@@ -252,8 +244,7 @@ pub extern "C" fn energy_cstate_enter(cpu: u32, state: u32) -> i32 {
 /// Block in the CPU idle state chosen for `cpu` until an interrupt arrives.
 /// Safe to call repeatedly from an idle loop; always ends up halted for C1,
 /// and (once deep states become available) enters the selected state.
-#[no_mangle]
-pub extern "C" fn energy_cstate_idle(cpu: u32) -> i32 {
+pub fn energy_cstate_idle(cpu: u32) -> i32 {
     if energy::energy_core_is_online(cpu) == 0 {
         return -1;
     }
@@ -299,8 +290,7 @@ pub extern "C" fn energy_cstate_idle(cpu: u32) -> i32 {
 
 /// Install the IPI_HALT / IPI_WAKEUP IDT gates. Call once at boot, after the
 /// IDT is loaded (the two vectors replace stray-guard gates 0xF8/0xF9).
-#[no_mangle]
-pub extern "C" fn energy_ipi_init() -> i32 {
+pub fn energy_ipi_init() -> i32 {
     if IPI_INIT_DONE.swap(true, core::sync::atomic::Ordering::SeqCst) {
         return 0;
     }
@@ -346,14 +336,12 @@ fn ipi_send(dst_cpu: u32, vector: u32) -> i32 {
 }
 
 /// Ask worker `cpu` to (re-)enter its deepest eligible idle state.
-#[no_mangle]
-pub extern "C" fn energy_ipi_halt_worker(cpu: u32) -> i32 {
+pub fn energy_ipi_halt_worker(cpu: u32) -> i32 {
     ipi_send(cpu, IPI_HALT_VECTOR)
 }
 
 /// Wake worker `cpu` out of deep idle.
-#[no_mangle]
-pub extern "C" fn energy_ipi_wake_worker(cpu: u32) -> i32 {
+pub fn energy_ipi_wake_worker(cpu: u32) -> i32 {
     ipi_send(cpu, IPI_WAKE_VECTOR)
 }
 
@@ -368,15 +356,13 @@ pub extern "C" fn energy_ipi_wake_worker(cpu: u32) -> i32 {
 /// core may be holding while it waits for this very core to do something else.
 /// The record below is an atomic bump only; the actual re-derivation of the
 /// idle depth happens on the idle pass this interrupt returns into.
-#[no_mangle]
-pub extern "C" fn energy_ipi_halt_handle() {
+pub fn energy_ipi_halt_handle() {
     record_recv(IPI_HALT_VECTOR);
 }
 
 /// Worker received IPI_WAKEUP: leave deep idle and rescan runqueues.  Also
 /// lock-free (see `energy_ipi_halt_handle`).
-#[no_mangle]
-pub extern "C" fn energy_ipi_wake_handle() {
+pub fn energy_ipi_wake_handle() {
     record_recv(IPI_WAKE_VECTOR);
 }
 
@@ -452,22 +438,18 @@ fn recv_count(vector: u32, cpu: u32) -> u32 {
     counts(cpu).map_or(0, |c| c.recv(vector).load(Ordering::SeqCst))
 }
 
-#[no_mangle]
-pub extern "C" fn energy_ipi_halt_sent(cpu: u32) -> u32 {
+pub fn energy_ipi_halt_sent(cpu: u32) -> u32 {
     counts(cpu).map_or(0, |c| c.sent(IPI_HALT_VECTOR).load(Ordering::SeqCst))
 }
 
-#[no_mangle]
-pub extern "C" fn energy_ipi_halt_recv(cpu: u32) -> u32 {
+pub fn energy_ipi_halt_recv(cpu: u32) -> u32 {
     recv_count(IPI_HALT_VECTOR, cpu)
 }
 
-#[no_mangle]
-pub extern "C" fn energy_ipi_wake_sent(cpu: u32) -> u32 {
+pub fn energy_ipi_wake_sent(cpu: u32) -> u32 {
     counts(cpu).map_or(0, |c| c.sent(IPI_WAKE_VECTOR).load(Ordering::SeqCst))
 }
 
-#[no_mangle]
-pub extern "C" fn energy_ipi_wake_recv(cpu: u32) -> u32 {
+pub fn energy_ipi_wake_recv(cpu: u32) -> u32 {
     recv_count(IPI_WAKE_VECTOR, cpu)
 }

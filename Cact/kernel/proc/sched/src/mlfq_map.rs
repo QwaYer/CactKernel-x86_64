@@ -45,19 +45,16 @@ pub(crate) fn runqueue_idle_cap(cpu: usize) -> u32 {
     }
 }
 
-#[no_mangle]
-pub extern "C" fn energy_mlfq_cap_for_level(level: u32) -> u32 {
+pub fn energy_mlfq_cap_for_level(level: u32) -> u32 {
     idle_cap_for_level(level)
 }
 
-#[no_mangle]
-pub extern "C" fn energy_mlfq_runqueue_cap() -> u32 {
+pub fn energy_mlfq_runqueue_cap() -> u32 {
     runqueue_idle_cap(crate::percpu::this_cpu())
 }
 
 /// C-state the energy governor should use when `cpu` idles next.
-#[no_mangle]
-pub extern "C" fn energy_mlfq_idle_target(cpu: u32) -> u32 {
+pub fn energy_mlfq_idle_target(cpu: u32) -> u32 {
     let role = energy::energy_core_role(cpu);
     let role_max = if role == 1 {
         CSTATE_C1 // master: never deeper than C1

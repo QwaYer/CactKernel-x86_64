@@ -238,10 +238,10 @@ pub fn sleep_ticks(ticks: u32) {
 /// live `&mut` by always pairing with the real lock acquire/release protocol
 /// from `sched`.
 pub fn scheduler_lock() -> &'static mut irq_spinlock_t {
-    // SAFETY: `scheduler_lock` is a single object that is never moved or freed,
+    // SAFETY: `SCHEDULER_LOCK` is a single object that is never moved or freed,
     // so the pointer is valid and aligned for `'static`.  The caller contract
     // (see # Safety) ensures at most one live `&mut` at a time.
-    unsafe { &mut *core::ptr::addr_of_mut!(sys::scheduler_lock) }
+    unsafe { &mut *core::ptr::addr_of_mut!(SCHEDULER_LOCK) }
 }
 
 // ---- scheduler signal / reap services (proc/task.h) -----------------------
@@ -280,7 +280,32 @@ pub fn task_reap() {
 
 /// The scheduler's global task-list head (may be null).
 pub fn task_list_head() -> *mut c_void {
-    // SAFETY: `task_list_head` is a C global; `addr_of!` reads it without
-    // forming a reference, so no `static mut` reference is created.
-    unsafe { core::ptr::addr_of!(sys::task_list_head).read() }
+    // SAFETY: `TASK_LIST_HEAD` is this crate's own global; `addr_of!` reads it
+    // without forming a reference, so no `static mut` reference is created.
+    unsafe { core::ptr::addr_of!(TASK_LIST_HEAD).read() }
 }
+
+/// Overwrite the scheduler's global task-list head.
+pub fn set_task_list_head(head: *mut c_void) {
+    // SAFETY: `TASK_LIST_HEAD` is this crate's own global; writes to it are
+    // serialised by the scheduler lock the caller holds.
+    unsafe { core::ptr::addr_of_mut!(TASK_LIST_HEAD).write(head) };
+}
+
+// ---- scheduler-owned C globals --------------------------------------------
+//
+// The scheduler's global state C sees by name (`task.h` declares all three).
+// The storage lives here, in the graph's one `unsafe` crate, so `sched` needs
+// no `#[no_mangle]` of its own; `#[export_name]` keeps the C symbol name.
+
+/// Global task-list head, the C `task_list_head` symbol.
+#[export_name = "task_list_head"]
+static mut TASK_LIST_HEAD: *mut c_void = core::ptr::null_mut();
+
+/// Next pid to hand out, the C `next_pid` symbol.
+#[export_name = "next_pid"]
+pub static mut NEXT_PID: u32 = 1;
+
+/// The scheduler's global IRQ spinlock, the C `scheduler_lock` symbol.
+#[export_name = "scheduler_lock"]
+pub static mut SCHEDULER_LOCK: irq_spinlock_t = irq_spinlock_t::new();

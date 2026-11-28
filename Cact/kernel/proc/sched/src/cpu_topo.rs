@@ -93,8 +93,7 @@ fn probe() -> Option<Topology> {
 
 /// Decode the topology and fill the per-logical-CPU table.  Run once at boot,
 /// after `energy_init` (which records the APIC id of every present core).
-#[no_mangle]
-pub extern "C" fn cpu_topo_init() {
+pub fn cpu_topo_init() {
     let probed = probe();
     let topo = probed.unwrap_or(Topology {
         smt_shift: 0,
@@ -174,37 +173,30 @@ pub fn views() -> [CoreView; MAX_CORES] {
     v
 }
 
-#[no_mangle]
-pub extern "C" fn cpu_topo_valid() -> i32 {
+pub fn cpu_topo_valid() -> i32 {
     with(|st| st.valid as i32)
 }
 
-#[no_mangle]
-pub extern "C" fn cpu_topo_package(cpu: u32) -> u32 {
+pub fn cpu_topo_package(cpu: u32) -> u32 {
     package(cpu)
 }
 
-#[no_mangle]
-pub extern "C" fn cpu_topo_core(cpu: u32) -> u32 {
+pub fn cpu_topo_core(cpu: u32) -> u32 {
     core(cpu)
 }
 
-#[no_mangle]
-pub extern "C" fn cpu_topo_siblings(_cpu: u32) -> u32 {
+pub fn cpu_topo_siblings(_cpu: u32) -> u32 {
     with(|st| st.logical_per_package)
 }
 
-#[no_mangle]
-pub extern "C" fn cpu_topo_cpu_cores(_cpu: u32) -> u32 {
+pub fn cpu_topo_cpu_cores(_cpu: u32) -> u32 {
     with(|st| st.cores_per_package)
 }
 
-#[no_mangle]
-pub extern "C" fn cpu_topo_threads_per_core() -> u32 {
+pub fn cpu_topo_threads_per_core() -> u32 {
     threads_per_core()
 }
 
-#[no_mangle]
-pub extern "C" fn cpu_topo_packages() -> u32 {
+pub fn cpu_topo_packages() -> u32 {
     packages()
 }
