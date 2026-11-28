@@ -7,7 +7,7 @@
 //! All `TaskStruct` list mutation for MLFQ state is performed while holding
 //! [`crate::task::SCHEDULER_LOCK`] (or during init before concurrency).
 
-use core::cell::SyncUnsafeCell;
+use kernel_rust::cell::KCell;
 use core::ptr;
 use core::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use crate::task::{TaskStruct, TaskState, SCHEDULER_LOCK};
@@ -27,12 +27,12 @@ pub use crate::mlfq_policy::{
 // `queue_next`; the mechanics come from the pure `intrusive_queue` module.
 impl Link for TaskStruct {
     #[inline]
-    fn next(&self) -> *mut Self {
-        self.queue_next
+    fn next(node: *mut Self) -> *mut Self {
+        kernel_rust::ptr::as_ref(node).queue_next
     }
     #[inline]
-    fn set_next(&mut self, next: *mut Self) {
-        self.queue_next = next;
+    fn set_next(node: *mut Self, next: *mut Self) {
+        kernel_rust::ptr::as_mut(node).queue_next = next;
     }
 }
 
@@ -74,11 +74,6 @@ struct MlfqState {
 
 /// Per-core MLFQ ready queues; `TaskStruct` pointers form intrusive lists. Access is serialized
 /// with the scheduler IRQ lock except during `mlfq_init`.
-// SAFETY: `MlfqState` contains only raw `*mut TaskStruct` list heads/tails whose links are
-// mutated under `SCHEDULER_LOCK` (or during single-threaded `mlfq_init`), so sharing the static
-// across CPUs cannot produce an unsynchronised access.
-unsafe impl Sync for MlfqState {}
-
 impl MlfqState {
     const fn new() -> Self {
         Self {
@@ -89,7 +84,7 @@ impl MlfqState {
     }
 }
 
-static MLFQ_STATE: SyncUnsafeCell<MlfqState> = SyncUnsafeCell::new(MlfqState::new());
+static MLFQ_STATE: KCell<MlfqState> = KCell::new(MlfqState::new());
 
 static REAP_COUNTER: AtomicU32 = AtomicU32::new(0);
 
@@ -103,7 +98,7 @@ pub fn sched_ctxt_count() -> u64 {
 
 #[inline]
 fn mlfq_state_mut() -> *mut MlfqState {
-    MLFQ_STATE.get()
+    MLFQ_STATE.as_ptr()
 }
 
 /// Index of `cpu` inside the per-core table (clamped, like `percpu::this_cpu`).
@@ -119,10 +114,10 @@ fn runq_index(cpu: usize) -> usize {
 pub fn mlfq_init() {
     // SAFETY: called from `task_init` during single-threaded boot, before interrupts are enabled
     // or any other CPU exists, so `MLFQ_STATE` is exclusively reachable here.
-    unsafe {
-        let s = &mut *mlfq_state_mut();
+
+        let s = kernel_rust::ptr::as_mut(mlfq_state_mut());
         *s = MlfqState::new();
-    }
+
 }
 
 /// Runnable tasks on `cpu`'s own ready queues (the idle task is never enqueued,
@@ -132,10 +127,10 @@ pub(crate) fn mlfq_local_runnable_count(cpu: usize) -> u32 {
     // SAFETY: `mlfq_state_mut` yields the statically allocated `MLFQ_STATE`; the queue counters
     // are only mutated under `SCHEDULER_LOCK` (or during single-threaded init), and this call only
     // reads them.
-    unsafe {
-        let s = &*mlfq_state_mut();
+
+        let s = kernel_rust::ptr::as_ref(mlfq_state_mut());
         s.runq[runq_index(cpu)].queues.iter().map(|q| q.count()).sum()
-    }
+
 }
 
 /// Runnable task count summed over every core's ready queues (the idle task is
@@ -143,10 +138,10 @@ pub(crate) fn mlfq_local_runnable_count(cpu: usize) -> u32 {
 /// be in a single-threaded/interrupt context).
 pub(crate) fn mlfq_runnable_count() -> u32 {
     // SAFETY: as for `mlfq_local_runnable_count`; this only reads the queue counters.
-    unsafe {
-        let s = &*mlfq_state_mut();
+
+        let s = kernel_rust::ptr::as_ref(mlfq_state_mut());
         s.runq.iter().flat_map(|r| r.queues.iter()).map(|q| q.count()).sum()
-    }
+
 }
 
 /// Highest-priority (lowest-level) non-empty ready queue on `cpu`, if any.
@@ -154,23 +149,23 @@ pub(crate) fn mlfq_highest_runnable_level(cpu: usize) -> Option<u32> {
     // SAFETY: `mlfq_state_mut` yields the statically allocated `MLFQ_STATE`; the queues are only
     // mutated under `SCHEDULER_LOCK` (or during single-threaded init) and this only reads their
     // counters.
-    unsafe {
-        let s = &*mlfq_state_mut();
+
+        let s = kernel_rust::ptr::as_ref(mlfq_state_mut());
         let q = &s.runq[runq_index(cpu)].queues;
         (0..MLFQ_LEVELS).find(|&l| !q[l].is_empty()).map(|l| l as u32)
-    }
+
 }
 
 /// # Safety
 ///
 /// `task` must be null or a live `TaskStruct`; the caller must hold `SCHEDULER_LOCK`.
-pub unsafe fn mlfq_enqueue_locked(task: *mut TaskStruct, level: u32) {
+pub fn mlfq_enqueue_locked(task: *mut TaskStruct, level: u32) {
     // The task joins the *calling* core's own runqueue.  That is the core that
     // made it runnable (or that it was already running on), so it is the
     // cheapest place to run it, and a peer that has nothing locally can still
     // pull it (see `pick_next_task`), so the choice never strands the task.
     // SAFETY: forwards this function's contract (live `task`, lock held).
-    unsafe { mlfq_enqueue_on_locked(task, level, crate::percpu::this_cpu()) };
+    mlfq_enqueue_on_locked(task, level, crate::percpu::this_cpu());
 }
 
 /// Like [`mlfq_enqueue_locked`] but places the task on `cpu`'s runqueue rather
@@ -180,16 +175,16 @@ pub unsafe fn mlfq_enqueue_locked(task: *mut TaskStruct, level: u32) {
 /// # Safety
 ///
 /// `task` must be null or a live `TaskStruct`; the caller must hold `SCHEDULER_LOCK`.
-pub unsafe fn mlfq_enqueue_on_locked(task: *mut TaskStruct, level: u32, cpu: usize) {
+pub fn mlfq_enqueue_on_locked(task: *mut TaskStruct, level: u32, cpu: usize) {
     if task.is_null() {
         return;
     }
     // SAFETY: `mlfq_state_mut` yields the static `MLFQ_STATE`; the caller holds `SCHEDULER_LOCK`
     // (see # Safety), so exclusive access is sound.
-    let s = unsafe { &mut *mlfq_state_mut() };
+    let s =  kernel_rust::ptr::as_mut(mlfq_state_mut());
     let lvl = level.min(MLFQ_LEVELS as u32 - 1) as usize;
     // SAFETY: `task` is non-null and live (see # Safety).
-    let t = unsafe { &mut *task };
+    let t =  kernel_rust::ptr::as_mut(task);
     t.priority = lvl as u32;
     s.runq[runq_index(cpu)].queues[lvl].push(t);
     crate::mlfq_map::on_enqueue(level.min(MLFQ_LEVELS as u32 - 1));
@@ -202,21 +197,21 @@ pub unsafe fn mlfq_enqueue_on_locked(task: *mut TaskStruct, level: u32, cpu: usi
 /// `task` must be null or a live `TaskStruct`, and the caller must hold `SCHEDULER_LOCK`.
 pub fn sched_mlfq_enqueue_locked(task: *mut TaskStruct, level: u32) {
     // SAFETY: forwards this function's contract (live `task`, lock held) to the Rust helper.
-    unsafe { mlfq_enqueue_locked(task, level) };
+    mlfq_enqueue_locked(task, level);
 }
 
 /// # Safety
 ///
 /// `task` must be null or a live `TaskStruct`; the caller must hold `SCHEDULER_LOCK`.
-pub unsafe fn mlfq_sleep_locked(task: *mut TaskStruct) {
+pub fn mlfq_sleep_locked(task: *mut TaskStruct) {
     if task.is_null() {
         return;
     }
     // SAFETY: `mlfq_state_mut` yields the static `MLFQ_STATE`; the caller holds `SCHEDULER_LOCK`
     // (see # Safety).
-    let s = unsafe { &mut *mlfq_state_mut() };
+    let s =  kernel_rust::ptr::as_mut(mlfq_state_mut());
     // SAFETY: `task` is non-null and live (see # Safety).
-    let t = unsafe { &mut *task };
+    let t =  kernel_rust::ptr::as_mut(task);
     s.sleep_queue.push(t);
 }
 
@@ -225,10 +220,10 @@ pub unsafe fn mlfq_sleep_locked(task: *mut TaskStruct) {
 pub fn mlfq_remove_from_sleep(task: *mut TaskStruct) -> bool {
     // SAFETY: `mlfq_state_mut` yields the static `MLFQ_STATE`; callers hold `SCHEDULER_LOCK`, so
     // the unlink from the sleep queue cannot race another CPU.
-    unsafe {
-        let s = &mut *mlfq_state_mut();
+
+        let s = kernel_rust::ptr::as_mut(mlfq_state_mut());
         s.sleep_queue.remove(task)
-    }
+
 }
 
 /// Walk a ready-queue chain and return the task with `pid`, or null.
@@ -236,15 +231,15 @@ pub fn mlfq_remove_from_sleep(task: *mut TaskStruct) -> bool {
 /// # Safety
 ///
 /// `head` must be null or the head of a runqueue of live `TaskStruct`s.
-unsafe fn ready_chain_find(head: *mut TaskStruct, pid: u32) -> *mut TaskStruct {
+fn ready_chain_find(head: *mut TaskStruct, pid: u32) -> *mut TaskStruct {
     let mut cur = head;
     while !cur.is_null() {
         // SAFETY: `cur` is null-checked and, per the contract, a live ready task.
-        if unsafe { (*cur).pid } == pid {
+        if  kernel_rust::ptr::as_ref(cur).pid  == pid {
             return cur;
         }
         // SAFETY: `cur` is live, so its queue link is in bounds.
-        cur = unsafe { (*cur).queue_next };
+        cur =  kernel_rust::ptr::as_ref(cur).queue_next;
     }
     ptr::null_mut()
 }
@@ -257,7 +252,7 @@ unsafe fn ready_chain_find(head: *mut TaskStruct, pid: u32) -> *mut TaskStruct {
 /// # Safety
 ///
 /// The caller must hold `SCHEDULER_LOCK`.
-pub unsafe fn mlfq_migrate_locked(src: u32, dst: u32, pid: u32) -> u32 {
+pub fn mlfq_migrate_locked(src: u32, dst: u32, pid: u32) -> u32 {
     if src == dst || src as usize >= MAX_CPUS || dst as usize >= MAX_CPUS {
         return 0;
     }
@@ -265,16 +260,16 @@ pub unsafe fn mlfq_migrate_locked(src: u32, dst: u32, pid: u32) -> u32 {
     let dst_i = runq_index(dst as usize);
     // SAFETY: `mlfq_state_mut` yields the static `MLFQ_STATE`; the caller holds `SCHEDULER_LOCK`
     // (see # Safety).
-    let s = unsafe { &mut *mlfq_state_mut() };
+    let s =  kernel_rust::ptr::as_mut(mlfq_state_mut());
 
     if pid == 0 {
         for level in 0..MLFQ_LEVELS {
             let t = s.runq[src_i].queues[level].pop();
             if !t.is_null() {
                 // SAFETY: `t` was just popped from a ready queue, so it is a live task.
-                let moved = unsafe { (*t).pid };
+                let moved =  kernel_rust::ptr::as_ref(t).pid;
                 // SAFETY: `t` is live.
-                let t_ref = unsafe { &mut *t };
+                let t_ref =  kernel_rust::ptr::as_mut(t);
                 t_ref.priority = level as u32;
                 s.runq[dst_i].queues[level].push(t_ref);
                 return moved;
@@ -287,7 +282,7 @@ pub unsafe fn mlfq_migrate_locked(src: u32, dst: u32, pid: u32) -> u32 {
         let head = s.runq[src_i].queues[level].head();
         // SAFETY: `head` is the head of this ready queue, so it is null or the start of a chain
         // of live tasks.
-        let found = unsafe { ready_chain_find(head, pid) };
+        let found =  ready_chain_find(head, pid);
         if found.is_null() {
             continue;
         }
@@ -295,7 +290,7 @@ pub unsafe fn mlfq_migrate_locked(src: u32, dst: u32, pid: u32) -> u32 {
             return 0;
         }
         // SAFETY: `found` is a live task just unlinked from that queue.
-        let t_ref = unsafe { &mut *found };
+        let t_ref =  kernel_rust::ptr::as_mut(found);
         t_ref.priority = level as u32;
         s.runq[dst_i].queues[level].push(t_ref);
         return pid;
@@ -310,13 +305,13 @@ pub unsafe fn mlfq_migrate_locked(src: u32, dst: u32, pid: u32) -> u32 {
 /// # Safety
 ///
 /// The caller must hold `SCHEDULER_LOCK`.
-unsafe fn mlfq_drain_locked(src: usize, dst: usize) {
+fn mlfq_drain_locked(src: usize, dst: usize) {
     if src == dst || src >= MAX_CPUS || dst >= MAX_CPUS {
         return;
     }
     loop {
         // SAFETY: both indices were bounds-checked above and the caller holds the lock.
-        let moved = unsafe { mlfq_migrate_locked(src as u32, dst as u32, 0) };
+        let moved =  mlfq_migrate_locked(src as u32, dst as u32, 0);
         if moved == 0 {
             break;
         }
@@ -332,7 +327,7 @@ fn pick_next_task(cpu: usize) -> *mut TaskStruct {
     let me = runq_index(cpu);
     // SAFETY: `mlfq_state_mut` yields the statically allocated `MLFQ_STATE`; called with
     // `SCHEDULER_LOCK` held, and each `pop` returns a live task owned by the queue it came from.
-    let s = unsafe { &mut *mlfq_state_mut() };
+    let s =  kernel_rust::ptr::as_mut(mlfq_state_mut());
 
     for q in s.runq[me].queues.iter_mut() {
         let t = q.pop();
@@ -368,7 +363,7 @@ fn pick_next_task(cpu: usize) -> *mut TaskStruct {
 fn do_priority_boost() {
     // SAFETY: `mlfq_state_mut` yields the static `MLFQ_STATE`; called from `on_timer_tick` with
     // `SCHEDULER_LOCK` held.
-    let s = unsafe { &mut *mlfq_state_mut() };
+    let s =  kernel_rust::ptr::as_mut(mlfq_state_mut());
     // Boost every core's queues in place: a boost is about priority, not
     // placement, so a task keeps the core it is already queued on.
     for r in s.runq.iter_mut() {
@@ -379,7 +374,7 @@ fn do_priority_boost() {
                     break;
                 }
                 // SAFETY: `t` was just popped from this scheduler's own queue, so it is a live task.
-                let t_ref = unsafe { &mut *t };
+                let t_ref =  kernel_rust::ptr::as_mut(t);
                 t_ref.ticks_used = 0;
                 t_ref.priority = BOOST_TARGET;
                 r.queues[BOOST_TARGET as usize].push(t_ref);
@@ -391,7 +386,7 @@ fn do_priority_boost() {
     let cur = crate::task::current_task();
     if !cur.is_null() {
         // SAFETY: `cur` is the live running task (non-null checked here).
-        let cur_ref = unsafe { &mut *cur };
+        let cur_ref =  kernel_rust::ptr::as_mut(cur);
         if cur_ref.priority > BOOST_TARGET && cur_ref.priority != MLFQ_LEVEL_RT {
             cur_ref.priority   = BOOST_TARGET;
             cur_ref.ticks_used = 0;
@@ -406,16 +401,16 @@ fn do_priority_boost() {
 /// # Safety
 ///
 /// `prev` must be a live `TaskStruct` and the caller must hold `SCHEDULER_LOCK`.
-unsafe fn park_enqueue(prev: *mut TaskStruct, migrate_to: u32) {
+fn park_enqueue(prev: *mut TaskStruct, migrate_to: u32) {
     // SAFETY: `prev` is live and the caller holds the lock (see # Safety).
-    let prev_pri = unsafe { (*prev).priority };
+    let prev_pri =  kernel_rust::ptr::as_ref(prev).priority;
     if migrate_to != crate::percpu::MIGRATE_NONE {
         // SAFETY: `prev` is live and the lock is held; `migrate_to` is a core
         // index the migrating task set for itself.
-        unsafe { mlfq_enqueue_on_locked(prev, prev_pri, migrate_to as usize) };
+        mlfq_enqueue_on_locked(prev, prev_pri, migrate_to as usize);
     } else {
         // SAFETY: `prev` is live and the lock is held.
-        unsafe { mlfq_enqueue_locked(prev, prev_pri) };
+        mlfq_enqueue_locked(prev, prev_pri);
     }
 }
 
@@ -445,7 +440,7 @@ pub fn sched_park_prev(prev: *mut TaskStruct) {
     irq_spinlock_acquire(&raw mut SCHEDULER_LOCK);
 
     // SAFETY: `prev` is the live task just switched away from (see # Safety); the lock is held.
-    let state = unsafe { (*prev).state };
+    let state =  kernel_rust::ptr::as_ref(prev).state;
     // A pending re-home (see `percpu::set_migrate_target`) makes the outgoing
     // task land on another core's queue instead of this one.
     let migrate_to = crate::percpu::take_migrate_target(crate::percpu::this_cpu());
@@ -453,9 +448,9 @@ pub fn sched_park_prev(prev: *mut TaskStruct) {
         TaskState::Running => {
             // Preempted while still runnable: put it back on a ready queue.
             // SAFETY: `prev` is live.
-            unsafe { (*prev).state = TaskState::Ready };
+            kernel_rust::ptr::as_mut(prev).state = TaskState::Ready;
             // SAFETY: `prev` is live and the lock is held.
-            unsafe { park_enqueue(prev, migrate_to) };
+            park_enqueue(prev, migrate_to);
         }
         TaskState::Sleeping => {
             // A task is in a blocking structure only after it has parked.  A
@@ -463,39 +458,39 @@ pub fn sched_park_prev(prev: *mut TaskStruct) {
             // (semaphore/mutex) enters the blocked queue.  Wakers rely on that
             // invariant to never queue a task another core is still running.
             // SAFETY: `prev` is live, so its `proc` field is in bounds.
-            let prev_proc = unsafe { (*prev).proc };
+            let prev_proc =  kernel_rust::ptr::as_ref(prev).proc;
             let sleep_until = if prev_proc.is_null() {
                 0
             } else {
                 // SAFETY: `prev_proc` is the live `ProcMeta` (null-checked just above).
-                unsafe { (*prev_proc).sleep_until }
+                kernel_rust::ptr::as_ref(prev_proc).sleep_until
             };
             if sleep_until == 0 {
                 // SAFETY: `prev` is live and the lock is held.
-                unsafe { mlfq_sleep_locked(prev) };
+                mlfq_sleep_locked(prev);
             } else {
                 // SAFETY: `prev` is live with a non-null `proc`, and the lock is held.
-                unsafe { crate::timer_wheel::timer_wheel_insert(prev) };
+                crate::timer_wheel::timer_wheel_insert(prev);
             }
         }
         TaskState::Waiting | TaskState::Stopped => {
             // Blocked with no deadline (waitpid / SIGSTOP): the blocked queue,
             // same "parked" invariant as a semaphore wait.
             // SAFETY: `prev` is live and the lock is held.
-            unsafe { mlfq_sleep_locked(prev) };
+            mlfq_sleep_locked(prev);
         }
         TaskState::Ready => {
             // A waker made us runnable while we were still on the CPU and
             // deliberately did not queue us; we are parked now, so queue here.
             // SAFETY: `prev` is live and the lock is held.
-            unsafe { park_enqueue(prev, migrate_to) };
+            park_enqueue(prev, migrate_to);
         }
         TaskState::Zombie => {
             // `prev` has committed its switch away (this runs on the incoming
             // stack — see `switch_to`), so only now is it safe for a reaper to
             // free it.  `task_reap`/`sched_waitpid` require `reap_off_cpu`.
             // SAFETY: `prev` is live and the lock is held.
-            unsafe { (*prev).reap_off_cpu = 1 };
+            kernel_rust::ptr::as_mut(prev).reap_off_cpu = 1;
         }
     }
 
@@ -528,7 +523,7 @@ pub fn schedule() {
 
     if REAP_COUNTER.fetch_add(1, Ordering::Relaxed) % 128 == 127 {
         // SAFETY: reaps zombie tasks; the scheduler runs single-threaded per CPU here.
-         crate::task::task_reap() ;
+        crate::task::task_reap();
     }
 
     // `SCHEDULER_LOCK` is the scheduler's global spinlock and `schedule` is entered
@@ -547,30 +542,30 @@ pub fn schedule() {
     }
 
     // SAFETY: `prev` is the live running task (non-null checked above).
-    let prev_state = unsafe { (*prev).state };
+    let prev_state =  kernel_rust::ptr::as_ref(prev).state;
     if matches!(prev_state, TaskState::Zombie) {
         // SAFETY: `prev` is live, so its `proc` field is in bounds.
-        let prev_proc = unsafe { (*prev).proc };
+        let prev_proc =  kernel_rust::ptr::as_ref(prev).proc;
         // SAFETY: `prev_proc` is the live `ProcMeta` of the running task.
-        let parent_pid = unsafe { (*prev_proc).parent_pid };
+        let parent_pid =  kernel_rust::ptr::as_ref(prev_proc).parent_pid;
         if parent_pid != 0 {
             // SAFETY: signals the parent while `SCHEDULER_LOCK` is held.
-             crate::task::task_signal_locked(parent_pid, crate::task::SIGCHLD) ;
+            crate::task::task_signal_locked(parent_pid, crate::task::SIGCHLD);
             let parent = crate::task::find_task_by_pid(parent_pid);
             if !parent.is_null() {
                 // SAFETY: `parent` is a live task (non-null checked here).
-                let parent_state = unsafe { (*parent).state };
+                let parent_state =  kernel_rust::ptr::as_ref(parent).state;
                 if matches!(parent_state, TaskState::Waiting) {
                     // Only queue a parked parent; a still-running one is left
                     // Ready and its own park step queues it.
                     let parent_parked = mlfq_remove_from_sleep(parent);
                     // SAFETY: `parent` is live.
-                    unsafe { (*parent).state = TaskState::Ready };
+                    kernel_rust::ptr::as_mut(parent).state = TaskState::Ready;
                     if parent_parked {
                         // SAFETY: `parent` is live.
-                        let parent_pri = unsafe { (*parent).priority };
+                        let parent_pri =  kernel_rust::ptr::as_ref(parent).priority;
                         // SAFETY: `parent` is live and the lock is held.
-                        unsafe { mlfq_enqueue_locked(parent, parent_pri) };
+                        mlfq_enqueue_locked(parent, parent_pri);
                     }
                 }
             }
@@ -594,7 +589,7 @@ pub fn schedule() {
 
     let mut next = if evacuating {
         // SAFETY: the caller holds `SCHEDULER_LOCK`.
-        unsafe { mlfq_drain_locked(me, 0) };
+        mlfq_drain_locked(me, 0);
         crate::percpu::idle()
     } else if migrating {
         crate::percpu::idle()
@@ -609,7 +604,7 @@ pub fn schedule() {
         // queued — each lives on its own core's stack, so letting another core
         // run it would alias that stack.
         // SAFETY: `prev` is the live running task (non-null checked above).
-        let prev_now = unsafe { (*prev).state };
+        let prev_now =  kernel_rust::ptr::as_ref(prev).state;
         if matches!(prev_now, TaskState::Running) {
             // the lock was acquired above.
             irq_spinlock_release(&raw mut SCHEDULER_LOCK);
@@ -632,12 +627,12 @@ pub fn schedule() {
     // once the switch is committed.
 
     // SAFETY: `next` is the live ready task just popped from the scheduler's own queues.
-    unsafe { (*next).state = TaskState::Running };
+    kernel_rust::ptr::as_mut(next).state = TaskState::Running;
     // Switches this CPU's running-task pointer under the scheduler's own lock protocol.
     crate::task::set_current_task(next);
 
     // SAFETY: `next` is live.
-    let next_pid = unsafe { (*next).pid };
+    let next_pid =  kernel_rust::ptr::as_ref(next).pid;
     let me = crate::percpu::this_cpu() as u32;
     crate::energy::observe_schedule(me, next_pid);
 
@@ -645,9 +640,9 @@ pub fn schedule() {
     irq_spinlock_release(&raw mut SCHEDULER_LOCK);
 
     // SAFETY: `prev` is live.
-    let prev_pd = unsafe { (*prev).page_directory };
+    let prev_pd =  kernel_rust::ptr::as_ref(prev).page_directory;
     // SAFETY: `next` is live.
-    let next_pd = unsafe { (*next).page_directory };
+    let next_pd =  kernel_rust::ptr::as_ref(next).page_directory;
 
     let kernel_pd = ffi::page_directory();
 
@@ -665,11 +660,11 @@ pub fn schedule() {
     }
 
     // SAFETY: `next` is live.
-    let next_proc = unsafe { (*next).proc };
+    let next_proc =  kernel_rust::ptr::as_ref(next).proc;
     if !next_proc.is_null() {
         let me = crate::percpu::this_cpu();
         // SAFETY: `next_proc` is the live `ProcMeta` of the incoming task.
-        let stack_base = unsafe { (*next_proc).stack_base };
+        let stack_base =  kernel_rust::ptr::as_ref(next_proc).stack_base;
         if !stack_base.is_null() {
             let esp0 = stack_base as u64 + crate::task::KERNEL_STACK_SIZE as u64;
             // The ring-0 stack for the next task, set on THIS core: the BSP's TSS
@@ -679,7 +674,7 @@ pub fn schedule() {
             if me == 0 {
                 let tss_ptr = ffi::tss_entry_ptr();
                 // SAFETY: `tss_ptr` is that global's address, used only here.
-                let tss = unsafe { &mut *tss_ptr };
+                let tss =  kernel_rust::ptr::as_mut(tss_ptr);
                 tss.rsp0 = esp0;
             } else {
                 crate::smp::set_tss_esp0(me, esp0);
@@ -695,41 +690,41 @@ pub fn schedule() {
         // so it has to be (re)written where the task will run.  A zero base
         // leaves the kernel data segment in `%fs`.
         // SAFETY: `next_proc` is live; `set_tls_base` only touches this core's GDT.
-        let tls_base = unsafe { (*next_proc).tls_base };
+        let tls_base =  kernel_rust::ptr::as_ref(next_proc).tls_base;
         crate::smp::set_tls_base(me, tls_base);
     }
 
     // SAFETY: disables interrupts around the context switch.
-     ffi::cli() ;
+    ffi::cli();
     // One more committed switch, for /proc/stat's `ctxt`.
     CTXT.fetch_add(1, Ordering::Relaxed);
     crate::percpu::schedule_guard().store(0, Ordering::Release);
     // SAFETY: `prev` is live; its saved-stack-pointer slot is handed to the switch routine.
-    let prev_esp_slot = unsafe { core::ptr::addr_of_mut!((*prev).esp) };
+    let prev_esp_slot =  core::ptr::addr_of_mut!(kernel_rust::ptr::as_mut(prev).esp);
     // SAFETY: `next` is live.
-    let next_esp = unsafe { (*next).esp };
+    let next_esp =  kernel_rust::ptr::as_ref(next).esp;
     // SAFETY: switches from `prev`'s saved stack to `next`'s; the lock is released and interrupts
     // off, which is the scheduler's core operation.
-     ffi::switch_to(prev_esp_slot, next_esp) ;
+    ffi::switch_to(prev_esp_slot, next_esp);
     // SAFETY: re-enables interrupts, paired with the `cli` above.
-     ffi::sti() ;
+    ffi::sti();
 
     // SAFETY: `current_task` is the scheduler-owned global, read after the switch.
     let cur = crate::task::current_task();
     if !cur.is_null() {
         // SAFETY: `cur` is the live task now running.
-         crate::task::task_handle_signals(cur) ;
+        crate::task::task_handle_signals(cur);
         // A pending terminating signal marks the freshly-resumed task `Zombie`
         // here.  Returning to our caller would carry a `Zombie` task back to
         // ring 3 (or into an interrupt epilogue), so switch away again: the task
         // is off the run queues, the second switch parks it, and this call
         // therefore never returns to it.
         // SAFETY: `cur` is the live running task.
-        let now_zombie = matches!(unsafe { (*cur).state }, TaskState::Zombie);
+        let now_zombie = matches!( kernel_rust::ptr::as_ref(cur).state , TaskState::Zombie);
         if now_zombie {
             // SAFETY: `schedule` is re-entered here with the lock free; its `schedule_guard`
             // was cleared before the switch above, so this is a fresh entry.
-             schedule() ;
+            schedule();
         }
     }
 }
@@ -738,7 +733,7 @@ fn wake_expired_sleepers() {
     let now = crate::timer_wheel::timer_current_tick();
     // SAFETY: `mlfq_state_mut` yields the static `MLFQ_STATE`; called from `schedule` with
     // `SCHEDULER_LOCK` held.
-    let s = unsafe { &mut *mlfq_state_mut() };
+    let s =  kernel_rust::ptr::as_mut(mlfq_state_mut());
     let sq = &mut s.sleep_queue;
 
     // Drain and re-queue: expired sleepers go onto their MLFQ level, the rest are
@@ -756,27 +751,27 @@ fn wake_expired_sleepers() {
         }
         // SAFETY: `cur` is a live task just popped from this queue, so its
         // `proc` field is in bounds.
-        let cur_proc = unsafe { (*cur).proc };
+        let cur_proc =  kernel_rust::ptr::as_ref(cur).proc;
         let sleep_until = if cur_proc.is_null() {
             0
         } else {
             // SAFETY: `cur_proc` is the task's live `ProcMeta`.
-            unsafe { (*cur_proc).sleep_until }
+            kernel_rust::ptr::as_ref(cur_proc).sleep_until
         };
         if sleep_until != 0 && now >= sleep_until {
             if !cur_proc.is_null() {
                 // SAFETY: `cur_proc` is live.
-                unsafe { (*cur_proc).sleep_until = 0 };
+                kernel_rust::ptr::as_mut(cur_proc).sleep_until = 0;
             }
             // SAFETY: `cur` is live.
-            unsafe { (*cur).state = TaskState::Ready };
+            kernel_rust::ptr::as_mut(cur).state = TaskState::Ready;
             // SAFETY: `cur` is live.
-            let priority = unsafe { (*cur).priority };
+            let priority =  kernel_rust::ptr::as_ref(cur).priority;
             // SAFETY: `cur` is live and the lock is held.
-            unsafe { mlfq_enqueue_locked(cur, priority) };
+            mlfq_enqueue_locked(cur, priority);
         } else {
             // SAFETY: `cur` is a live task still owned by the sleep queue.
-            sq.push(unsafe { &mut *cur });
+            sq.push( kernel_rust::ptr::as_mut(cur) );
         }
     }
 }
@@ -811,7 +806,7 @@ pub fn on_timer_tick() {
     }
 
     // SAFETY: `cur` is the live running task (non-null checked above).
-    let cur_t = unsafe { &mut *cur };
+    let cur_t =  kernel_rust::ptr::as_mut(cur);
 
     // Every core samples its own load (so the governor has real per-core
     // numbers).  A saturated worker that still sees queued work asks the master
@@ -835,7 +830,7 @@ pub fn on_timer_tick() {
     if me == 0 {
         // SAFETY: `mlfq_state_mut` yields the static `MLFQ_STATE`, mutated under
         // `SCHEDULER_LOCK`.
-        let s = unsafe { &mut *mlfq_state_mut() };
+        let s =  kernel_rust::ptr::as_mut(mlfq_state_mut());
         s.boost_counter = s.boost_counter.saturating_add(1);
         if crate::mlfq_policy::boost_due(s.boost_counter) {
             s.boost_counter = 0;
@@ -849,7 +844,7 @@ pub fn on_timer_tick() {
     // Global timekeeping (the timer wheel) is advanced on the master core only.
     if me == 0 {
         // SAFETY: expires per-task timers; the scheduler state is reachable from the timer path.
-         crate::task::task_check_timers() ;
+        crate::task::task_check_timers();
     }
     crate::task::task_check_kernel_stack();
 
@@ -857,14 +852,14 @@ pub fn on_timer_tick() {
     let live = crate::task::current_task();
     if !live.is_null() {
         // SAFETY: `live` is the live task now running.
-         crate::task::task_handle_signals(live) ;
+        crate::task::task_handle_signals(live);
         // A terminating signal acted on above marks the *running* task `Zombie`
         // while it is still on this CPU.  It must not be left to run on into
         // userspace, so force the switch now instead of waiting for the next
         // preemption (`sched_park_prev` then parks it: a `Zombie` is off the run
         // queues, so it is not re-enqueued).
         // SAFETY: `live` is the live running task.
-        let now_zombie = matches!(unsafe { (*live).state }, TaskState::Zombie);
+        let now_zombie = matches!( kernel_rust::ptr::as_ref(live).state , TaskState::Zombie);
         if now_zombie {
             need_preempt = true;
         }
@@ -881,7 +876,7 @@ pub fn on_timer_tick() {
     if need_preempt {
         // SAFETY: `schedule` is the scheduler's core switch routine, called here with the lock
         // free.
-         schedule() ;
+        schedule();
     }
 }
 
@@ -897,7 +892,7 @@ pub fn mlfq_wake_task(task: *mut TaskStruct) {
     // (see # Safety).
     irq_spinlock_acquire(&raw mut SCHEDULER_LOCK);
     // SAFETY: `task` is non-null and live (see # Safety) and the lock is now held.
-    unsafe { mlfq_wake_task_locked(task) };
+    mlfq_wake_task_locked(task);
     // the lock was acquired above.
     irq_spinlock_release(&raw mut SCHEDULER_LOCK);
 }
@@ -911,12 +906,12 @@ pub fn mlfq_wake_task(task: *mut TaskStruct) {
 /// # Safety
 ///
 /// `task` must be null or a live `TaskStruct`, and the caller must hold `SCHEDULER_LOCK`.
-pub unsafe fn mlfq_wake_task_locked(task: *mut TaskStruct) {
+pub fn mlfq_wake_task_locked(task: *mut TaskStruct) {
     if task.is_null() {
         return;
     }
     // SAFETY: `task` is non-null and live (see # Safety); the caller holds `SCHEDULER_LOCK`.
-    let state = unsafe { (*task).state };
+    let state =  kernel_rust::ptr::as_ref(task).state;
     match state {
         TaskState::Sleeping => {
             // A task sits in a blocking structure only once it has parked.  If
@@ -927,27 +922,27 @@ pub unsafe fn mlfq_wake_task_locked(task: *mut TaskStruct) {
                 || {
                     // SAFETY: `task` is a live Sleeping task with a `ProcMeta`, and the caller
                     // holds `SCHEDULER_LOCK`.
-                    unsafe { crate::timer_wheel::timer_wheel_remove(task) }
+                    crate::timer_wheel::timer_wheel_remove(task)
                 };
             // SAFETY: `task` is live.
-            unsafe { (*task).state = TaskState::Ready };
+            kernel_rust::ptr::as_mut(task).state = TaskState::Ready;
             if parked {
                 // SAFETY: `task` is live.
-                let pri = unsafe { (*task).priority };
+                let pri =  kernel_rust::ptr::as_ref(task).priority;
                 // SAFETY: `task` is live and the lock is held.
-                unsafe { mlfq_enqueue_locked(task, pri) };
+                mlfq_enqueue_locked(task, pri);
             }
         }
         TaskState::Waiting | TaskState::Stopped => {
             // Parked Waiting/Stopped tasks live in the blocked queue too.
             let parked = mlfq_remove_from_sleep(task);
             // SAFETY: `task` is live.
-            unsafe { (*task).state = TaskState::Ready };
+            kernel_rust::ptr::as_mut(task).state = TaskState::Ready;
             if parked {
                 // SAFETY: `task` is live.
-                let pri = unsafe { (*task).priority };
+                let pri =  kernel_rust::ptr::as_ref(task).priority;
                 // SAFETY: `task` is live and the lock is held.
-                unsafe { mlfq_enqueue_locked(task, pri) };
+                mlfq_enqueue_locked(task, pri);
             }
         }
         _ => {}
@@ -962,21 +957,21 @@ pub unsafe fn mlfq_wake_task_locked(task: *mut TaskStruct) {
 /// `task` must be null or a live `TaskStruct`, and the caller must hold `SCHEDULER_LOCK`.
 pub fn sched_mlfq_wake_task_locked(task: *mut TaskStruct) {
     // SAFETY: Thin C shim: the caller holds `SCHEDULER_LOCK` and passes a live task pointer.
-    unsafe {
+
         mlfq_wake_task_locked(task);
-    }
+
 }
 
 /// # Safety
 ///
 /// `task` must be null or a live `TaskStruct`, and the caller must hold `SCHEDULER_LOCK`.
-pub unsafe fn task_voluntary_block(task: *mut TaskStruct, new_state: TaskState) {
+pub fn task_voluntary_block(task: *mut TaskStruct, new_state: TaskState) {
     if task.is_null() {
         return;
     }
     // SAFETY: `task` is non-null and live (see # Safety); the caller holds `SCHEDULER_LOCK`, so
     // the exclusive reborrow for the priority/state updates is sound.
-    let t = unsafe { &mut *task };
+    let t =  kernel_rust::ptr::as_mut(task);
     let quantum = crate::mlfq_policy::quantum_for(t.priority);
     if t.ticks_used < quantum / 2 + 1 && t.priority > MLFQ_LEVEL_INTERACTIVE {
         t.priority -= 1;
@@ -985,6 +980,6 @@ pub unsafe fn task_voluntary_block(task: *mut TaskStruct, new_state: TaskState) 
     t.state = new_state;
     if matches!(new_state, TaskState::Sleeping) {
         // SAFETY: `task` is live and the lock is held.
-        unsafe { mlfq_sleep_locked(task) };
+        mlfq_sleep_locked(task);
     }
 }

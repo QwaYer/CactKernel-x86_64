@@ -15,7 +15,7 @@ use crate::ffi;
 use crate::mlfq;
 use crate::sync::{irq_spinlock_acquire, irq_spinlock_release};
 use crate::task::{
-    current_task, kstack_alloc, next_pid, proc_shared_ref, task_list_add,
+    current_task, kstack_alloc, proc_shared_ref, task_list_add,
     ProcMeta, TaskStruct, TaskState, KERNEL_STACK_SIZE, SCHEDULER_LOCK, USER_CODE_SEL,
     USER_DATA_SEL,
 };
@@ -51,7 +51,7 @@ pub fn sched_create_thread(
     }
     // SAFETY: `parent_raw` is the live current task (non-null checked above); it is only read
     // below.
-    let parent = unsafe { &*parent_raw };
+    let parent =  kernel_rust::ptr::as_ref(parent_raw);
     let parent_proc = parent.proc;
     if parent_proc.is_null() {
         // the lock was acquired above.
@@ -59,7 +59,7 @@ pub fn sched_create_thread(
         return -2;
     }
     // SAFETY: `parent_proc` is the live current task's `ProcMeta`.
-    let parent_shared = unsafe { (*parent_proc).shared };
+    let parent_shared =  kernel_rust::ptr::as_ref(parent_proc).shared;
     if parent_shared.is_null() || parent.page_directory.is_null() {
         // A ring-0 task or one without an address space cannot host threads.
         // the lock was acquired above.
@@ -82,7 +82,7 @@ pub fn sched_create_thread(
         return -4;
     }
     // SAFETY: `kstack_alloc` has no preconditions and returns a live stack or null.
-    let kstack = unsafe { kstack_alloc() };
+    let kstack =  kstack_alloc();
     if kstack.is_null() {
         // `child_p_raw` and `child_raw` are live allocations owned here.
         cact_mm::kfree((child_p_raw as *mut c_void) as *mut u8);
@@ -96,31 +96,31 @@ pub fn sched_create_thread(
     // Inherit the parent's `ProcMeta` (signal dispositions, uid/gid, cwd...)
     // and then override everything that is per-thread.
     // SAFETY: both blocks are live and `ProcMeta`-sized; the copy stays inside both.
-    
+
         ffi::memory_copy(
             child_p_raw as *mut c_void,
             parent_proc as *const c_void,
             core::mem::size_of::<ProcMeta>(),
         )
-    ;
+;
     // SAFETY: both blocks are live and `TaskStruct`-sized; the copy stays inside both.
-    
+
         ffi::memory_copy(
             child_raw as *mut c_void,
             parent_raw as *const c_void,
             core::mem::size_of::<TaskStruct>(),
         )
-    ;
+;
 
     // SAFETY: `child_raw`/`child_p_raw` are fresh, exclusively owned copies made above.
-    let child = unsafe { &mut *child_raw };
+    let child =  kernel_rust::ptr::as_mut(child_raw);
     // SAFETY: as above, for the `ProcMeta`.
-    let child_p = unsafe { &mut *child_p_raw };
+    let child_p =  kernel_rust::ptr::as_mut(child_p_raw);
 
     // SAFETY: `next_pid` is a scheduler-owned global, read under `SCHEDULER_LOCK`.
-    let pid = unsafe { next_pid };
+    let pid = kernel_rust::sync::next_pid();
     // SAFETY: `next_pid` is a scheduler-owned global, incremented under `SCHEDULER_LOCK`.
-    unsafe { next_pid = pid + 1 };
+    kernel_rust::sync::set_next_pid(pid + 1);
     child.pid            = pid;
     child.state          = TaskState::Ready;
     child.page_directory = parent.page_directory;   // shared address space
@@ -147,7 +147,7 @@ pub fn sched_create_thread(
     child_p.clr_tid           = clr_tid;  // join futex the kernel zeroes on exit
     child_p.tls_base          = tls;      // this thread's %fs base (0 = none)
     // SAFETY: `parent_proc` is the live parent's `ProcMeta`.
-    child_p.tgid = unsafe { (*parent_proc).tgid };
+    child_p.tgid =  kernel_rust::ptr::as_ref(parent_proc).tgid;
     child_p.shared = parent_shared;
     // `fds`/`mmap_table` are shared by pointer; the copy from the parent already
     // holds the leader's objects, so nothing to change.
@@ -155,14 +155,14 @@ pub fn sched_create_thread(
     // One more member of the group.
     // SAFETY: `parent_shared` is the live group state (non-null checked above) and the lock is
     // held, so the increment is serialized.
-     proc_shared_ref(parent_shared) ;
+    proc_shared_ref(parent_shared);
 
     // First-entry kernel frame: six callee-saved slots for `switch_to`, the
     // user trampoline it returns to, then the IRETQ frame that trampoline pops
     // (rip, cs, rflags, rsp, ss).
     let stack_top = kstack as usize + KERNEL_STACK_SIZE;
     // SAFETY: `kstack` is a live `KERNEL_STACK_SIZE`-byte stack, so the top 12 words lie inside.
-    let frame = unsafe { core::slice::from_raw_parts_mut((stack_top - 12 * 8) as *mut u64, 12) };
+    let frame =  kernel_rust::ptr::slice_mut((stack_top - 12 * 8) as *mut u64, 12);
     let tramp = ffi::user_trampoline_addr();
     frame[0] = 0;
     frame[1] = 0;
@@ -185,11 +185,11 @@ pub fn sched_create_thread(
     if set_tid != 0 {
         // SAFETY: `set_tid` was validated at thread creation to be a writable
         // `u32` in the caller's address space, which is `parent.page_directory`.
-        unsafe { *(set_tid as *mut u32) = pid };
+        *kernel_rust::ptr::as_mut(set_tid as *mut u32) = pid;
     }
     if clr_tid != 0 {
         // SAFETY: `clr_tid` was validated the same way.
-        unsafe { *(clr_tid as *mut u32) = pid };
+        *kernel_rust::ptr::as_mut(clr_tid as *mut u32) = pid;
     }
 
     // The sigreturn trampoline is already mapped in the shared address space by
@@ -197,19 +197,14 @@ pub fn sched_create_thread(
     // so no remap is needed (and none would be safe — it allocates a fresh page).
 
     // SAFETY: `child` is live and exclusively owned here.
-    unsafe { task_list_add(child as *mut TaskStruct) };
+    task_list_add(child as *mut TaskStruct);
     // SAFETY: `child` is live and `SCHEDULER_LOCK` is held.
-    unsafe { mlfq::mlfq_enqueue_locked(child as *mut TaskStruct, child.priority) };
+    mlfq::mlfq_enqueue_locked(child as *mut TaskStruct, child.priority);
 
     // the lock was acquired above.
     irq_spinlock_release(&raw mut SCHEDULER_LOCK);
 
     pid as i32
-}
-
-unsafe extern "C" {
-    /// Provided by `syscall/process/thread.c`; wakes waiters on a futex word.
-    fn cact_futex_wake_addr(pd: *mut u64, uaddr: *mut u32, count: i32) -> i32;
 }
 
 /// Clear the exiting thread's join word and wake its joiners (Linux's
@@ -223,36 +218,35 @@ unsafe extern "C" {
 ///
 /// `t` must be null or a live `TaskStruct`; must be called from the task's own
 /// context, with `SCHEDULER_LOCK` free (this takes it via the futex wake).
-pub unsafe fn clear_child_tid_on_exit(t: *mut TaskStruct) {
+pub fn clear_child_tid_on_exit(t: *mut TaskStruct) {
     if t.is_null() {
         return;
     }
     // SAFETY: `t` is live (non-null checked above), so its `proc` field is in bounds.
-    let proc_ptr = unsafe { (*t).proc };
+    let proc_ptr =  kernel_rust::ptr::as_ref(t).proc;
     if proc_ptr.is_null() {
         return;
     }
     // SAFETY: `proc_ptr` is that task's live `ProcMeta`.
-    let is_thread = unsafe { (*proc_ptr).is_thread };
+    let is_thread =  kernel_rust::ptr::as_ref(proc_ptr).is_thread;
     if is_thread == 0 {
         return;
     }
     // SAFETY: `proc_ptr` is live.
-    let ct = unsafe { (*proc_ptr).clr_tid };
+    let ct =  kernel_rust::ptr::as_ref(proc_ptr).clr_tid;
     if ct == 0 {
         return;
     }
     // SAFETY: `proc_ptr` is live.
-    unsafe { (*proc_ptr).clr_tid = 0 };
+    kernel_rust::ptr::as_mut(proc_ptr).clr_tid = 0;
     let uaddr = ct as *mut u32;
     // SAFETY: `ct` was a writable user word in this address space (validated at
     // creation) and the address space is still alive here.
-    unsafe { *uaddr = 0 };
+    *kernel_rust::ptr::as_mut(uaddr) = 0;
     // SAFETY: `t` is live, so `page_directory` is this task's live address space.
-    let pd = unsafe { (*t).page_directory };
-    // SAFETY: `pd` is the live address space and `uaddr` a valid word in it; the
-    // FFI function keys the wake on (pd, uaddr) and does not dereference `uaddr`.
-    unsafe { cact_futex_wake_addr(pd, uaddr, i32::MAX) };
+    let pd =  kernel_rust::ptr::as_ref(t).page_directory;
+    // The FFI function keys the wake on (pd, uaddr) without dereferencing `uaddr`.
+    kernel_rust::sync::futex_wake_addr(pd, uaddr, i32::MAX);
 }
 
 /// Set the calling task's TLS base (CACT_PROCCTL_SET_TLS) and load it on this
@@ -264,12 +258,12 @@ pub fn sched_set_tls(base: u64) -> i32 {
         return -1;
     }
     // SAFETY: `t` is the live current task.
-    let p = unsafe { (*t).proc };
+    let p =  kernel_rust::ptr::as_ref(t).proc;
     if p.is_null() {
         return -1;
     }
     // SAFETY: `p` is that task's live `ProcMeta`.
-    unsafe { (*p).tls_base = base };
+    kernel_rust::ptr::as_mut(p).tls_base = base;
     crate::smp::set_tls_base(crate::percpu::this_cpu(), base);
     0
 }

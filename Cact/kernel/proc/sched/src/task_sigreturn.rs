@@ -16,9 +16,9 @@ pub fn task_setup_sigreturn(t: *mut TaskStruct) {
     }
     // SAFETY: `t` is a live task (non-null checked above; see # Safety), so reading its
     // `page_directory` field is in bounds.
-    let pd = unsafe { (*t).page_directory };
+    let pd =  kernel_rust::ptr::as_ref(t).page_directory;
     // SAFETY: as above, for the `proc` field.
-    let proc = unsafe { (*t).proc };
+    let proc =  kernel_rust::ptr::as_ref(t).proc;
     if pd.is_null() || proc.is_null() {
         return;
     }
@@ -36,7 +36,7 @@ pub(crate) fn map_sigreturn_trampoline_on_pd(t: *mut TaskStruct, pd: *mut u64) {
     }
     // SAFETY: `phys` points at a freshly allocated page of exactly `PAGE_SIZE` bytes with no
     // other live reference, so a mutable slice over it is valid and exclusive.
-    let page = unsafe { core::slice::from_raw_parts_mut(phys, PAGE_SIZE as usize) };
+    let page =  kernel_rust::ptr::slice_mut(phys, PAGE_SIZE as usize);
 
     page.fill(0);
     let sigret_num: u32 = ffi::sys_sigreturn_num();
@@ -63,9 +63,9 @@ pub(crate) fn map_sigreturn_trampoline_on_pd(t: *mut TaskStruct, pd: *mut u64) {
     page[11] = 0xF4;         // hlt (return label — never reached)
 
     // SAFETY: `t` is a live task (non-null checked at entry), so reading `is_kernel` is in bounds.
-    let is_kernel = unsafe { (*t).is_kernel };
+    let is_kernel =  kernel_rust::ptr::as_ref(t).is_kernel;
     // SAFETY: as above, reading the `proc` field.
-    let t_proc = unsafe { (*t).proc };
+    let t_proc =  kernel_rust::ptr::as_ref(t).proc;
 
     let vmm_flags = if is_kernel != 0 {
         PAGE_PRESENT | PAGE_RW
@@ -80,6 +80,6 @@ pub(crate) fn map_sigreturn_trampoline_on_pd(t: *mut TaskStruct, pd: *mut u64) {
     if !t_proc.is_null() {
         // SAFETY: `t_proc` is the task's live `ProcMeta` (non-null checked here), so storing the
         // trampoline address into it is in bounds.
-        unsafe { (*t_proc).sigreturn_trampoline = tramp_vaddr };
+        kernel_rust::ptr::as_mut(t_proc).sigreturn_trampoline = tramp_vaddr;
     }
 }

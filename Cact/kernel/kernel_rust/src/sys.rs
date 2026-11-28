@@ -123,7 +123,6 @@ extern "C" {
 
     // ---- diagnostics (core/kernel.h) ------------------------------------
     pub fn dump_context_frame(regs: *const c_void, fault_addr: u64, signal: u32);
-
     // ---- VFS backing store for mmap / demand paging (vfs.h) -------------
     pub fn read_vfs(node: *mut c_void, off: u64, size: u32, buf: *mut u8) -> i32;
     pub fn vfs_mmap_resolve(
@@ -228,4 +227,14 @@ extern "C" {
     pub static mut vfs_root: *mut c_void;
     /// The statically assigned `sigreturn` syscall number.
     pub static sys_sigreturn_num: u32;
+
+    // ---- time / AP bring-up / futex -------------------------------------
+    /// The linked-in AP trampoline blob (`build/trampoline.bin`), bracketed by
+    /// two linker-provided `_binary_*` symbols.
+    #[link_name = "_binary_build_trampoline_bin_start"]
+    pub static TRAMPOLINE_BIN_START: u8;
+    #[link_name = "_binary_build_trampoline_bin_end"]
+    pub static TRAMPOLINE_BIN_END: u8;
+    /// Wake waiters on the futex word `uaddr` in address space `pd`.
+    pub fn cact_futex_wake_addr(pd: *mut u64, uaddr: *mut u32, count: i32) -> i32;
 }

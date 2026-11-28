@@ -93,22 +93,18 @@ static CSTATES: SyncUnsafeCell<[CStateInfo; CSTATE_COUNT]> = SyncUnsafeCell::new
 static CSTATE_INIT_DONE: SyncUnsafeCell<bool> = SyncUnsafeCell::new(false);
 static IPI_INIT_DONE: AtomicBool = AtomicBool::new(false);
 
-unsafe extern "C" {
-    fn ipi_halt_isr();
-    fn ipi_wake_isr();
-}
 
 fn cstates() -> &'static mut [CStateInfo; CSTATE_COUNT] {
     // SAFETY: `CSTATES` is a statically initialised descriptor table that is only ever read at
     // runtime (`energy_cstate_*` all read one entry), so no aliasing write can occur while the
     // returned reference is live.
-    unsafe { &mut *CSTATES.get() }
+    kernel_rust::ptr::as_mut(CSTATES.get())
 }
 
 fn init_done() -> &'static mut bool {
     // SAFETY: `CSTATE_INIT_DONE` is set exactly once by `energy_cstate_init`, which runs from
     // single-threaded boot bring-up before the governor can be queried.
-    unsafe { &mut *CSTATE_INIT_DONE.get() }
+    kernel_rust::ptr::as_mut(CSTATE_INIT_DONE.get())
 }
 
 fn cstate_in_range(state: u32) -> bool {
@@ -116,40 +112,14 @@ fn cstate_in_range(state: u32) -> bool {
 }
 
 fn hlt() {
-    // SAFETY: `hlt` only halts this CPU until the next interrupt; it reads and writes no memory
-    // and leaves no flags to observe.
-    unsafe {
-        core::arch::asm!("hlt", options(nomem, nostack));
-    }
+    kernel_rust::cpu::halt_once();
 }
 
 /// Enter a hardware C-state with the MONITOR/MWAIT hint `hint`.  Only valid
 /// when CPUID advertises MONITOR/MWAIT (the caller checks); otherwise the
 /// instruction is undefined.
 fn mwait_idle(hint: u32) {
-    // MONITOR a private stack word (never written) so MWAIT exits only on an
-    // interrupt, then `sti; mwait` with ECX bit 0 = interrupt-break: interrupts
-    // must be enabled at the exact moment MWAIT executes or a queued timer
-    // would be missed and the core would sleep past its next tick.
-    let line: u32 = 0;
-    // SAFETY: `monitor`/`mwait` only affect this CPU's idle state.  The
-    // monitored address is a live stack local that nothing writes, so MWAIT
-    // wakes on an interrupt (ECX bit 0 requests interrupt-break).
-    unsafe {
-        core::arch::asm!(
-            "monitor",
-            in("eax") (&line as *const u32) as u32,
-            in("ecx") 0u32,
-            in("edx") 0u32,
-            options(nostack)
-        );
-        core::arch::asm!(
-            "sti; mwait",
-            in("eax") hint,
-            in("ecx") 1u32,     // MWAIT_ECX_INTERRUPT_BREAK
-            options(nostack)
-        );
-    }
+    kernel_rust::cpu::monitor_mwait_idle(hint);
 }
 
 /// Publish a C-state's real characteristics, from the ACPI `_CST` probe: its
@@ -192,7 +162,7 @@ pub fn energy_cstate_init() -> i32 {
     // SAFETY: single-threaded boot bring-up, after ACPI is initialised;
     // `acpi_cstates_probe` only evaluates ACPI methods and calls back into
     // `energy_cstate_configure`.
-     ffi::acpi_cstates_probe() ;
+    ffi::acpi_cstates_probe();
     *init_done() = true;
     0
 }
@@ -260,14 +230,7 @@ pub fn energy_cstate_idle(cpu: u32) -> i32 {
     // strand a lock this core was holding (which would deadlock everyone else).
     if crate::percpu::claim_park_request() {
         crate::percpu::set_parked();
-        loop {
-            // SAFETY: parking this core for a physical offline.  Interrupts are
-            // masked so that no lock is ever taken between the `parked` store
-            // above and the INIT that resets the core.
-            unsafe {
-                core::arch::asm!("cli; hlt", options(nomem, nostack));
-            }
-        }
+        kernel_rust::cpu::park_forever();
     }
 
     // Execute the selected depth.  With MONITOR/MWAIT and a known hint, enter
@@ -294,13 +257,13 @@ pub fn energy_ipi_init() -> i32 {
     if IPI_INIT_DONE.swap(true, core::sync::atomic::Ordering::SeqCst) {
         return 0;
     }
-    let halt = ipi_halt_isr as unsafe extern "C" fn() as usize as u64;
-    let wake = ipi_wake_isr as unsafe extern "C" fn() as usize as u64;
+    let halt = kernel_rust::cpu::ipi_halt_isr_addr();
+    let wake = kernel_rust::cpu::ipi_wake_isr_addr();
     // SAFETY: `IPI_INIT_DONE` guarantees this runs once, during boot after the IDT is loaded;
     // `IPI_HALT_VECTOR` is a valid IDT index and `halt` is the matching ISR stub.
-     ffi::set_idt_gate(IPI_HALT_VECTOR as i32, halt) ;
+    ffi::set_idt_gate(IPI_HALT_VECTOR as i32, halt);
     // SAFETY: as above, for the wake vector and its matching ISR stub.
-     ffi::set_idt_gate(IPI_WAKE_VECTOR as i32, wake) ;
+    ffi::set_idt_gate(IPI_WAKE_VECTOR as i32, wake);
     0
 }
 
@@ -326,7 +289,7 @@ fn ipi_send(dst_cpu: u32, vector: u32) -> i32 {
     // SAFETY: `lapic_id` has been checked for the invalid sentinel above and `vector` is one of
     // this controller's own IDT vectors; `apic_send_ipi` takes them by value and does the ICR
     // register/MSR write itself.
-    let rc =  ffi::apic_send_ipi(lapic_id, vector) ;
+    let rc =  ffi::apic_send_ipi(lapic_id, vector);
     if rc == 0 {
         if let Some(c) = counts(dst_cpu) {
             c.sent(vector).fetch_add(1, Ordering::SeqCst);
@@ -413,8 +376,7 @@ impl IpiCounts {
     }
 }
 
-static IPI_COUNTS: SyncUnsafeCell<[IpiCounts; MAX_CORES]> =
-    SyncUnsafeCell::new([const { IpiCounts::new() }; MAX_CORES]);
+static IPI_COUNTS: [IpiCounts; MAX_CORES] = [const { IpiCounts::new() }; MAX_CORES];
 
 /// `cpu`'s IPI counters, or `None` when `cpu` is out of range.
 fn counts(cpu: u32) -> Option<&'static IpiCounts> {
@@ -425,7 +387,7 @@ fn counts(cpu: u32) -> Option<&'static IpiCounts> {
     // SAFETY: `i < MAX_CORES` was just checked, so the offset stays inside the statically
     // allocated `IPI_COUNTS` array; every field is an atomic, so a bump from a peer core (or
     // from an ISR) needs no further synchronisation.
-    Some(unsafe { &(*IPI_COUNTS.get())[i] })
+    IPI_COUNTS.get(i)
 }
 
 fn record_recv(vector: u32) {

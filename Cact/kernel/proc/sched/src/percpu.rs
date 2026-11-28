@@ -18,7 +18,7 @@
 //! cores run `schedule()` themselves, every CPU except the BSP keeps `current`
 //! pointing at its own idle task.
 
-use core::cell::SyncUnsafeCell;
+use kernel_rust::cell::KCell;
 use core::ptr;
 use core::sync::atomic::{AtomicU32, Ordering};
 
@@ -105,13 +105,8 @@ impl CpuSched {
     }
 }
 
-// SAFETY: `CpuSched` holds raw `TaskStruct` pointers that are only ever read or written by the
-// CPU owning the slot (indexed through the loaded TR), so sharing the table across CPUs cannot
-// produce an unsynchronised access to any one slot.
-unsafe impl Sync for CpuSched {}
-
-static CPU_SCHED: SyncUnsafeCell<[CpuSched; MAX_CPUS]> =
-    SyncUnsafeCell::new([const { CpuSched::new() }; MAX_CPUS]);
+static CPU_SCHED: KCell<[CpuSched; MAX_CPUS]> =
+    KCell::new([const { CpuSched::new() }; MAX_CPUS]);
 
 /// Index of the calling CPU, read from this CPU's `%gs` block (`self_index` at
 /// `%gs:0`) and clamped into `[0, MAX_CPUS)`.  `%gs` is programmed by
@@ -119,14 +114,7 @@ static CPU_SCHED: SyncUnsafeCell<[CpuSched; MAX_CPUS]> =
 /// is needed on this path.
 #[inline]
 pub fn this_cpu() -> usize {
-    let idx: u32;
-    // SAFETY: reads `%gs:0` (this CPU's `self_index`) into `idx` and touches no
-    // other state; `readonly` tells the compiler the load does not modify memory.
-    unsafe {
-        core::arch::asm!("mov {0:e}, gs:[0]", out(reg) idx,
-                         options(nostack, readonly));
-    }
-    let i = idx as usize;
+    let i = kernel_rust::cpu::percpu_self_index() as usize;
     if i < MAX_CPUS {
         i
     } else {
@@ -137,16 +125,16 @@ pub fn this_cpu() -> usize {
 /// Pointer to `cpu`'s state.  Callers must pass `cpu < MAX_CPUS`.
 #[inline]
 fn slot(cpu: usize) -> *mut CpuSched {
-    // SAFETY: callers clamp `cpu` into `[0, MAX_CPUS)`, so the offset stays inside the
+    // Callers clamp `cpu` into `[0, MAX_CPUS)`, so the offset stays inside the
     // statically allocated `CPU_SCHED` array.
-    unsafe { (CPU_SCHED.get() as *mut CpuSched).add(cpu) }
+    kernel_rust::ptr::add(CPU_SCHED.as_ptr() as *const CpuSched, cpu)
 }
 
 /// This CPU's running task.
 #[inline]
 pub fn current() -> *mut TaskStruct {
     // SAFETY: `slot` returns a pointer inside the live `CPU_SCHED` array.
-    unsafe { (*slot(this_cpu())).current }
+    kernel_rust::ptr::as_mut(slot(this_cpu())).current
 }
 
 /// Set this CPU's running task.
@@ -154,21 +142,21 @@ pub fn current() -> *mut TaskStruct {
 pub fn set_current(t: *mut TaskStruct) {
     // SAFETY: `slot` returns a pointer inside the live `CPU_SCHED` array; the store touches
     // only this CPU's slot.
-    unsafe { (*slot(this_cpu())).current = t };
+    kernel_rust::ptr::as_mut(slot(this_cpu())).current = t;
 }
 
 /// `cpu`'s running task (used by bring-up code that targets another CPU).
 #[inline]
 pub fn cpu_current(cpu: usize) -> *mut TaskStruct {
     // SAFETY: callers pass `cpu < MAX_CPUS`, so `slot` addresses a live table entry.
-    unsafe { (*slot(cpu)).current }
+    kernel_rust::ptr::as_ref(slot(cpu)).current
 }
 
 /// `cpu`'s idle task (used to tell whether that core is idle).
 #[inline]
 pub fn cpu_idle(cpu: usize) -> *mut TaskStruct {
     // SAFETY: callers pass `cpu < MAX_CPUS`, so `slot` addresses a live table entry.
-    unsafe { (*slot(cpu)).idle }
+    kernel_rust::ptr::as_ref(slot(cpu)).idle
 }
 
 /// This CPU claims a pending park request (1 -> 2).  Returns true when it won
@@ -177,7 +165,7 @@ pub fn cpu_idle(cpu: usize) -> *mut TaskStruct {
 pub fn claim_park_request() -> bool {
     // SAFETY: `slot` returns a pointer inside the live `CPU_SCHED` array; the
     // atomic lives there for the program's lifetime.
-    let r = unsafe { &(*slot(this_cpu())).park_request };
+    let r =  &kernel_rust::ptr::as_ref(slot(this_cpu())).park_request;
     r.compare_exchange(PARK_REQ, PARK_CLAIMED, Ordering::Acquire, Ordering::Relaxed)
         .is_ok()
 }
@@ -186,21 +174,21 @@ pub fn claim_park_request() -> bool {
 #[inline]
 pub fn set_parked() {
     // SAFETY: `slot` returns a pointer inside the live `CPU_SCHED` array.
-    unsafe { (*slot(this_cpu())).parked.store(1, Ordering::Release) };
+    kernel_rust::ptr::as_ref(slot(this_cpu())).parked.store(1, Ordering::Release);
 }
 
 /// Ask `cpu` to park itself.
 #[inline]
 pub fn set_park_request(cpu: usize) {
     // SAFETY: callers pass `cpu < MAX_CPUS`, so `slot` addresses a live entry.
-    unsafe { (*slot(cpu)).park_request.store(PARK_REQ, Ordering::Relaxed) };
+    kernel_rust::ptr::as_ref(slot(cpu)).park_request.store(PARK_REQ, Ordering::Relaxed);
 }
 
 /// `cpu`'s parked flag.
 #[inline]
 pub fn cpu_parked(cpu: usize) -> u32 {
     // SAFETY: callers pass `cpu < MAX_CPUS`, so `slot` addresses a live entry.
-    unsafe { (*slot(cpu)).parked.load(Ordering::Acquire) }
+    kernel_rust::ptr::as_ref(slot(cpu)).parked.load(Ordering::Acquire)
 }
 
 /// Cancel a still-unclaimed park request (1 -> 0).  Returns true when cancelled,
@@ -208,7 +196,7 @@ pub fn cpu_parked(cpu: usize) -> u32 {
 #[inline]
 pub fn cancel_park_request(cpu: usize) -> bool {
     // SAFETY: callers pass `cpu < MAX_CPUS`, so `slot` addresses a live entry.
-    let r = unsafe { &(*slot(cpu)).park_request };
+    let r =  &kernel_rust::ptr::as_ref(slot(cpu)).park_request;
     r.compare_exchange(PARK_REQ, PARK_NONE, Ordering::Relaxed, Ordering::Relaxed)
         .is_ok()
 }
@@ -217,9 +205,9 @@ pub fn cancel_park_request(cpu: usize) -> bool {
 #[inline]
 pub fn clear_park_state(cpu: usize) {
     // SAFETY: callers pass `cpu < MAX_CPUS`, so this touches only that CPU's slot.
-    unsafe { (*slot(cpu)).park_request.store(PARK_NONE, Ordering::Relaxed) };
+    kernel_rust::ptr::as_ref(slot(cpu)).park_request.store(PARK_NONE, Ordering::Relaxed);
     // SAFETY: as above.
-    unsafe { (*slot(cpu)).parked.store(0, Ordering::Relaxed) };
+    kernel_rust::ptr::as_ref(slot(cpu)).parked.store(0, Ordering::Relaxed);
 }
 
 /// Ask `cpu` to stop running tasks and hand its runnable work to the master,
@@ -228,21 +216,21 @@ pub fn clear_park_state(cpu: usize) {
 #[inline]
 pub fn set_evacuate(cpu: usize) {
     // SAFETY: callers pass `cpu < MAX_CPUS`, so this touches only that CPU's slot.
-    unsafe { (*slot(cpu)).evacuate.store(1, Ordering::Release) };
+    kernel_rust::ptr::as_ref(slot(cpu)).evacuate.store(1, Ordering::Release);
 }
 
 /// Undo [`set_evacuate`] — the core goes back to normal scheduling.
 #[inline]
 pub fn clear_evacuate(cpu: usize) {
     // SAFETY: callers pass `cpu < MAX_CPUS`, so this touches only that CPU's slot.
-    unsafe { (*slot(cpu)).evacuate.store(0, Ordering::Release) };
+    kernel_rust::ptr::as_ref(slot(cpu)).evacuate.store(0, Ordering::Release);
 }
 
 /// Whether `cpu` has been asked to evacuate (see [`set_evacuate`]).
 #[inline]
 pub fn is_evacuating(cpu: usize) -> bool {
     // SAFETY: callers pass `cpu < MAX_CPUS`, so this touches only that CPU's slot.
-    unsafe { (*slot(cpu)).evacuate.load(Ordering::Acquire) != 0 }
+    kernel_rust::ptr::as_ref(slot(cpu)).evacuate.load(Ordering::Acquire) != 0
 }
 
 /// Ask `cpu`'s scheduler to re-home the task it is about to switch away from
@@ -251,28 +239,28 @@ pub fn is_evacuating(cpu: usize) -> bool {
 #[inline]
 pub fn set_migrate_target(cpu: usize, dst: usize) {
     // SAFETY: callers pass `cpu < MAX_CPUS`, so this touches only that CPU's slot.
-    unsafe { (*slot(cpu)).migrate_target.store(dst as u32, Ordering::Release) };
+    kernel_rust::ptr::as_ref(slot(cpu)).migrate_target.store(dst as u32, Ordering::Release);
 }
 
 /// Read-and-clear `cpu`'s pending re-home target (`MIGRATE_NONE` when none).
 #[inline]
 pub fn take_migrate_target(cpu: usize) -> u32 {
     // SAFETY: callers pass `cpu < MAX_CPUS`, so this touches only that CPU's slot.
-    unsafe { (*slot(cpu)).migrate_target.swap(MIGRATE_NONE, Ordering::AcqRel) }
+    kernel_rust::ptr::as_ref(slot(cpu)).migrate_target.swap(MIGRATE_NONE, Ordering::AcqRel)
 }
 
 /// Peek at `cpu`'s pending re-home target without clearing it.
 #[inline]
 pub fn migrate_target(cpu: usize) -> u32 {
     // SAFETY: callers pass `cpu < MAX_CPUS`, so this touches only that CPU's slot.
-    unsafe { (*slot(cpu)).migrate_target.load(Ordering::Acquire) }
+    kernel_rust::ptr::as_ref(slot(cpu)).migrate_target.load(Ordering::Acquire)
 }
 
 /// This CPU's idle task.
 #[inline]
 pub fn idle() -> *mut TaskStruct {
     // SAFETY: `slot` returns a pointer inside the live `CPU_SCHED` array.
-    unsafe { (*slot(this_cpu())).idle }
+    kernel_rust::ptr::as_ref(slot(this_cpu())).idle
 }
 
 /// Record `cpu`'s idle task and make it that CPU's current context.
@@ -280,9 +268,9 @@ pub fn idle() -> *mut TaskStruct {
 pub fn set_idle_for(cpu: usize, t: *mut TaskStruct) {
     // SAFETY: callers pass `cpu < MAX_CPUS`, so the two stores below target a live table
     // entry belonging to that CPU only.
-    unsafe {
-        (*slot(cpu)).idle = t;
-    }
+
+        kernel_rust::ptr::as_mut(slot(cpu)).idle = t;
+
 }
 
 /// This CPU's `schedule()` re-entry guard.
@@ -291,14 +279,14 @@ pub fn schedule_guard() -> &'static AtomicU32 {
     // SAFETY: `slot` addresses a live `CPU_SCHED` entry whose lifetime is the whole program;
     // the returned reference aliases only this CPU's own guard, which is the documented
     // single-owner contract of the guard.
-    unsafe { &(*slot(this_cpu())).schedule_in_progress }
+    &kernel_rust::ptr::as_ref(slot(this_cpu())).schedule_in_progress
 }
 
 /// Address of this CPU's `current_task` slot, backing the C `current_task` macro.
 pub fn cact_current_task_slot() -> *mut *mut TaskStruct {
     // SAFETY: `slot` addresses a live `CPU_SCHED` entry; the field's address is stable for the
     // program's lifetime, and only this CPU stores through it.
-    unsafe { &mut (*slot(this_cpu())).current }
+    &mut kernel_rust::ptr::as_mut(slot(this_cpu())).current
 }
 
 /// Value of this CPU's `current_task`, for foreign crates (`rust_mm`, `cact_sync`).
@@ -309,7 +297,7 @@ pub fn cact_current_task_get() -> *mut TaskStruct {
 /// Address of this CPU's `fpu_owner` slot, backing the C `fpu_owner` macro.
 pub fn cact_fpu_owner_slot() -> *mut *mut TaskStruct {
     // SAFETY: as for `cact_current_task_slot`, for the `fpu_owner` field.
-    unsafe { &mut (*slot(this_cpu())).fpu_owner }
+    &mut kernel_rust::ptr::as_mut(slot(this_cpu())).fpu_owner
 }
 
 // ---------------------------------------------------------------------------
@@ -337,14 +325,14 @@ pub fn syscall_set_cpu_esp0(cpu: u32, esp0: u64) {
     if (cpu as usize) < MAX_CPUS {
         // SAFETY: `cpu < MAX_CPUS`, so the store lands inside the live `CPU_SCHED` array; the
         // caller targets another core's slot only while that core is being brought up.
-        unsafe { (*slot(cpu as usize)).esp0 = esp0 };
+        kernel_rust::ptr::as_mut(slot(cpu as usize)).esp0 = esp0;
     }
 }
 
 /// Set the calling CPU's SYSCALL entry stack.
 pub fn syscall_set_esp0(esp: u64) {
     // SAFETY: `slot` addresses this CPU's live `CPU_SCHED` entry.
-    unsafe { (*slot(this_cpu())).esp0 = esp };
+    kernel_rust::ptr::as_mut(slot(this_cpu())).esp0 = esp;
 }
 
 /// Program `cpu`'s per-CPU `%gs` base (`IA32_GS_BASE`) and clear
@@ -357,8 +345,8 @@ pub fn percpu_gs_init(cpu: u32) {
     }
     // Set `self_index` before the MSR, so the first `%gs:0` read sees it.
     // SAFETY: `cpu < MAX_CPUS`, so the store lands inside the live `CPU_SCHED` array.
-    unsafe { (*slot(cpu as usize)).self_index = cpu };
+    kernel_rust::ptr::as_mut(slot(cpu as usize)).self_index = cpu;
     // SAFETY: `block_ptr` is that CPU's live block and `gdt_write_gs_base` writes only the two
     // GS-base MSRs of the calling core (the core whose bring-up calls this).
-     crate::ffi::gdt_write_gs_base(block_ptr(cpu as usize) as u64) ;
+    crate::ffi::gdt_write_gs_base(block_ptr(cpu as usize) as u64);
 }

@@ -7,6 +7,7 @@
 
 use core::ffi::c_void;
 use core::ptr;
+use kernel_rust::cell::KCell;
 use crate::ffi::{self, MmapTable, PAGE_PRESENT, PAGE_RW, PAGE_SIZE, PAGE_USER};
 use crate::mlfq;
 use crate::timer_wheel;
@@ -74,7 +75,7 @@ pub const KERNEL_STACK_CANARY: u32 = 0x5A5A_5A5A;
 ///
 /// `kstack_alloc` itself has no preconditions; the returned pointer must be passed to
 /// `kstack_free` exactly once and must not be used as a stack before it is initialised.
-pub unsafe fn kstack_alloc() -> *mut u32 {
+pub fn kstack_alloc() -> *mut u32 {
     // 16-byte aligned: the SysV ABI keeps RSP 16-aligned across a call and the
     // compiler emits `movaps` for it, so a stack that is only 8-aligned would
     // fault the first time a task spills SSE state.  `kfree` recognises the
@@ -82,11 +83,11 @@ pub unsafe fn kstack_alloc() -> *mut u32 {
     let p = cact_mm::kmalloc_aligned(KERNEL_STACK_SIZE, 16) as *mut u32;
     if !p.is_null() {
         // SAFETY: `p` is a live `KERNEL_STACK_SIZE` block, so its first word is in bounds.
-        unsafe { *p = KERNEL_STACK_CANARY };
+        *kernel_rust::ptr::as_mut(p) = KERNEL_STACK_CANARY;
         // SAFETY: `p` is valid for at least two `u32` words, so this address is in bounds.
-        let second = unsafe { p.add(1) };
+        let second =  kernel_rust::ptr::add(p, 1);
         // SAFETY: `second` is the second word of that live block.
-        unsafe { *second = KERNEL_STACK_CANARY };
+        *kernel_rust::ptr::as_mut(second) = KERNEL_STACK_CANARY;
     }
     p
 }
@@ -95,7 +96,7 @@ pub unsafe fn kstack_alloc() -> *mut u32 {
 ///
 /// `base` must be null or a pointer previously returned by `kstack_alloc`/`kmalloc` that has
 /// not already been freed.
-pub unsafe fn kstack_free(base: *mut c_void) {
+pub fn kstack_free(base: *mut c_void) {
     // `base` is null-checked and, per the contract, is a live allocation from
     // `kstack_alloc`, so `kfree` is called on a valid block.
     if !base.is_null() {
@@ -108,18 +109,18 @@ pub unsafe fn kstack_free(base: *mut c_void) {
 /// # Safety
 ///
 /// `base` must be null or point to a live kernel-stack allocation of at least two `u32` words.
-pub unsafe fn kstack_ok(base: *mut c_void) -> bool {
+pub fn kstack_ok(base: *mut c_void) -> bool {
     if base.is_null() {
         return true;
     }
     let p = base as *const u32;
     // SAFETY: `base` is non-null and points to a live kernel-stack allocation (see # Safety), so
     // the first canary word is in bounds.
-    let first = unsafe { *p };
+    let first =  *kernel_rust::ptr::as_ref(p);
     // SAFETY: that allocation is at least two `u32` words, so this address is in bounds.
-    let second_ptr = unsafe { p.add(1) };
+    let second_ptr =  kernel_rust::ptr::add(p, 1);
     // SAFETY: `second_ptr` is the second word of the live allocation.
-    let second = unsafe { *second_ptr };
+    let second =  *kernel_rust::ptr::as_ref(second_ptr);
     first == KERNEL_STACK_CANARY && second == KERNEL_STACK_CANARY
 }
 
@@ -134,20 +135,20 @@ pub fn task_check_kernel_stack() {
         return;
     }
     // SAFETY: `t` is the live current task (non-null checked above).
-    let p = unsafe { (*t).proc };
+    let p =  kernel_rust::ptr::as_ref(t).proc;
     if p.is_null() {
         return;
     }
     // SAFETY: `p` is the live `ProcMeta` of `t`.
-    let stack_base = unsafe { (*p).stack_base };
+    let stack_base =  kernel_rust::ptr::as_ref(p).stack_base;
     // SAFETY: `stack_base` is the live kernel-stack pointer of the current task.
-    let ok = unsafe { kstack_ok(stack_base) };
+    let ok =  kstack_ok(stack_base);
     if !ok {
         REPORTED.store(true, Ordering::Relaxed);
         // SAFETY: `printk` takes a static NUL-terminated byte string.
-        
+
             ffi::printk(c"\x01\x32sched: KERNEL STACK OVERFLOW (canary destroyed)\n".as_ptr().cast())
-        ;
+    ;
     }
 }
 
@@ -192,17 +193,16 @@ pub(crate) fn set_task_list_head(t: *mut TaskStruct) {
 pub fn sched_next_pid() -> u32 {
     // SAFETY: `next_pid` is a scheduler-owned counter; an aligned u32 load is
     // atomic on x86_64 and needs no lock.
-    unsafe { next_pid }
+    kernel_rust::sync::next_pid()
 }
 
 // The next-pid counter and the global scheduler lock live in `kernel_rust` (the
 // graph's one `unsafe` crate) under the C symbols `next_pid` and
 // `scheduler_lock`; re-exported so `crate::task::next_pid` / `SCHEDULER_LOCK`
 // keep working.
-pub use kernel_rust::sync::NEXT_PID as next_pid;
 pub use kernel_rust::sync::SCHEDULER_LOCK;
 
-static mut task_list_tail: *mut TaskStruct = ptr::null_mut();
+static TASK_LIST_TAIL: KCell<*mut TaskStruct> = KCell::new(ptr::null_mut());
 
 /// Append `t` to the scheduler's global task list.
 ///
@@ -210,24 +210,24 @@ static mut task_list_tail: *mut TaskStruct = ptr::null_mut();
 ///
 /// `t` must be null or a live, exclusively owned `TaskStruct`; the caller must hold
 /// `SCHEDULER_LOCK` (or be single-threaded), because the list is shared scheduler state.
-pub unsafe fn task_list_add(t: *mut TaskStruct) {
+pub fn task_list_add(t: *mut TaskStruct) {
     if t.is_null() {
         return;
     }
     // SAFETY: `t` is non-null and live (see # Safety), so clearing its link is in bounds.
-    unsafe { (*t).next = ptr::null_mut() };
+    kernel_rust::ptr::as_mut(t).next = ptr::null_mut();
     // SAFETY: `task_list_tail` is a scheduler-owned global, read under the caller's
     // `SCHEDULER_LOCK` (see # Safety).
-    let tail = unsafe { task_list_tail };
+    let tail = TASK_LIST_TAIL.get();
     if tail.is_null() {
         set_task_list_head(t);
         // SAFETY: `task_list_tail` is a scheduler-owned global, mutated under the caller's lock.
-        unsafe { task_list_tail = t };
+        TASK_LIST_TAIL.set(t);
     } else {
         // SAFETY: `tail` is the last live element of the list, so writing its link is in bounds.
-        unsafe { (*tail).next = t };
+        kernel_rust::ptr::as_mut(tail).next = t;
         // SAFETY: `task_list_tail` is a scheduler-owned global, mutated under the caller's lock.
-        unsafe { task_list_tail = t };
+        TASK_LIST_TAIL.set(t);
     }
 }
 
@@ -237,7 +237,7 @@ pub unsafe fn task_list_add(t: *mut TaskStruct) {
 ///
 /// `t` must be null or a live `TaskStruct` currently on the scheduler task list; the caller must
 /// hold `SCHEDULER_LOCK` (or be single-threaded), because the list is shared scheduler state.
-pub unsafe fn task_list_remove(t: *mut TaskStruct) {
+pub fn task_list_remove(t: *mut TaskStruct) {
     if t.is_null() {
         return;
     }
@@ -252,26 +252,26 @@ pub unsafe fn task_list_remove(t: *mut TaskStruct) {
     while !cur.is_null() {
         if cur == t {
             // SAFETY: `t` is non-null and live (see # Safety).
-            let t_next = unsafe { (*t).next };
+            let t_next =  kernel_rust::ptr::as_ref(t).next;
             if prev.is_null() {
                 set_task_list_head(t_next);
             } else {
                 // SAFETY: `prev` was reached by walking the list, so it is a live task.
-                unsafe { (*prev).next = t_next };
+                kernel_rust::ptr::as_mut(prev).next = t_next;
             }
             // SAFETY: `task_list_tail` is a scheduler-owned global, read here.
-            let tail = unsafe { task_list_tail };
+            let tail = TASK_LIST_TAIL.get();
             if tail == t {
                 // SAFETY: mutated under the caller's lock.
-                unsafe { task_list_tail = prev };
+                TASK_LIST_TAIL.set(prev);
             }
             // SAFETY: `t` is live, so clearing its link is in bounds.
-            unsafe { (*t).next = ptr::null_mut() };
+            kernel_rust::ptr::as_mut(t).next = ptr::null_mut();
             return;
         }
         prev = cur;
         // SAFETY: `cur` was reached by walking the list, so it is a live task.
-        cur = unsafe { (*cur).next };
+        cur =  kernel_rust::ptr::as_ref(cur).next;
     }
 }
 
@@ -281,12 +281,12 @@ pub fn find_task_by_pid(pid: u32) -> *mut TaskStruct {
     let mut cur = task_list_head();
     while !cur.is_null() {
         // SAFETY: `cur` is a live task on the list.
-        let cur_pid = unsafe { (*cur).pid };
+        let cur_pid =  kernel_rust::ptr::as_ref(cur).pid;
         if cur_pid == pid {
             return cur;
         }
         // SAFETY: `cur` is live, so its link is in bounds.
-        cur = unsafe { (*cur).next };
+        cur =  kernel_rust::ptr::as_ref(cur).next;
     }
     ptr::null_mut()
 }
@@ -308,7 +308,7 @@ pub(crate) fn ustack_kernel_byte_mut(p: &ProcMeta, uva: u64) -> *mut u8 {
     // SAFETY: `p` is a live `ProcMeta`; `pi`/`po` are the page/offset split of `uva`, and callers
     // pass a `uva` inside this process's mapped user-stack window, so the returned pointer lies
     // inside one of the stack's backing pages.
-    unsafe { ustack_phys_by_idx(p, pi).cast::<u8>().add(po) }
+    kernel_rust::ptr::add(ustack_phys_by_idx(p, pi).cast::<u8>(), po)
 }
 
 /// Store one 8-byte word of the initial user-stack image.
@@ -316,9 +316,9 @@ pub(crate) fn ustack_write_u64(p: &ProcMeta, uva: u64, val: u64) {
     // SAFETY: `ustack_kernel_byte_mut` yields a pointer inside a user-stack backing page for the
     // caller-supplied in-window `uva`, and callers only pass 8-byte-aligned addresses (the stack
     // slots they step by 8), so the 8-byte store is aligned and in bounds.
-    unsafe {
-        *(ustack_kernel_byte_mut(p, uva) as *mut u64) = val;
-    }
+
+        *kernel_rust::ptr::as_mut(ustack_kernel_byte_mut(p, uva) as *mut u64) = val;
+
 }
 
 pub(crate) fn map_user_stack_in_pd(pd: *mut u64, p: &ProcMeta) {
@@ -354,22 +354,22 @@ pub(crate) fn task_zero_init(t: *mut TaskStruct, p: *mut ProcMeta) -> bool {
     }
     // SAFETY: `t` is a freshly allocated `TaskStruct` block, so zeroing its whole extent is in
     // bounds.
-     ffi::memory_set(t as *mut c_void, 0, core::mem::size_of::<TaskStruct>()) ;
+    ffi::memory_set(t as *mut c_void, 0, core::mem::size_of::<TaskStruct>());
     // SAFETY: `p` is a freshly allocated `ProcMeta` block, so zeroing its whole extent is in
     // bounds.
-     ffi::memory_set(p as *mut c_void, 0, core::mem::size_of::<ProcMeta>()) ;
+    ffi::memory_set(p as *mut c_void, 0, core::mem::size_of::<ProcMeta>());
 
     // SAFETY: `t` is a fresh, exclusively owned `TaskStruct`, now zeroed.
-    let t = unsafe { &mut *t };
+    let t =  kernel_rust::ptr::as_mut(t);
     // SAFETY: `p` is a fresh, exclusively owned `ProcMeta`, now zeroed.
-    let p = unsafe { &mut *p };
+    let p =  kernel_rust::ptr::as_mut(p);
 
     let fds = cact_mm::kmalloc(core::mem::size_of::<ffi::TaskFdTable>()) as *mut ffi::TaskFdTable;
     if fds.is_null() {
         return false;
     }
     // SAFETY: `fds` is a fresh block of exactly `TaskFdTable`'s size; zeroing it is in bounds.
-     ffi::memory_set(fds as *mut c_void, 0, core::mem::size_of::<ffi::TaskFdTable>()) ;
+    ffi::memory_set(fds as *mut c_void, 0, core::mem::size_of::<ffi::TaskFdTable>());
     p.fds = fds;
 
     let mmap_tbl = cact_mm::kmalloc(core::mem::size_of::<MmapTable>()) as *mut MmapTable;
@@ -389,7 +389,7 @@ pub(crate) fn task_zero_init(t: *mut TaskStruct, p: *mut ProcMeta) -> bool {
     t.proc       = p as *mut ProcMeta;
     p.cwd[0]     = b'/';
     for slot in p.signal_handlers.iter_mut() {
-        *slot = SIG_DFL as u64;
+        *kernel_rust::ptr::as_mut(slot) = SIG_DFL as u64;
     }
     // No alternate signal stack until sigaltstack() installs one (POSIX starts
     // in the SS_DISABLE state; signal_flags are already zero from the memset).
@@ -414,9 +414,9 @@ pub fn proc_shared_alloc(page_dir: *mut u64) -> *mut ProcShared {
     }
     // SAFETY: `s` is a fresh allocation of exactly `ProcShared`'s size, so zeroing it is in
     // bounds.
-     ffi::memory_set(s as *mut c_void, 0, core::mem::size_of::<ProcShared>()) ;
+    ffi::memory_set(s as *mut c_void, 0, core::mem::size_of::<ProcShared>());
     // SAFETY: `s` is a fresh, exclusively owned `ProcShared`, now zeroed.
-    let sr = unsafe { &mut *s };
+    let sr =  kernel_rust::ptr::as_mut(s);
     sr.refcount = 1;
     sr.mm.page_dir = page_dir;
     s
@@ -434,9 +434,9 @@ pub fn proc_shared_ref(s: *mut ProcShared) {
     }
     // SAFETY: `s` is non-null and, per the contract, a live `ProcShared`; `refcount` is in
     // bounds and the caller's `SCHEDULER_LOCK` serializes the read/write pair.
-    let r = unsafe { (*s).refcount };
+    let r =  kernel_rust::ptr::as_ref(s).refcount;
     // SAFETY: as above.
-    unsafe { (*s).refcount = r.wrapping_add(1) };
+    kernel_rust::ptr::as_mut(s).refcount = r.wrapping_add(1);
 }
 
 /// Release one reference; returns `true` when the caller released the last one.
@@ -445,16 +445,16 @@ pub fn proc_shared_ref(s: *mut ProcShared) {
 ///
 /// `s` must be null or a live `ProcShared`; the caller must hold `SCHEDULER_LOCK`,
 /// which serializes this against every other unref (all reaping happens under it).
-pub unsafe fn proc_shared_unref_locked(s: *mut ProcShared) -> bool {
+pub fn proc_shared_unref_locked(s: *mut ProcShared) -> bool {
     if s.is_null() {
         return true;
     }
     // SAFETY: `s` is non-null and live; `refcount` is in bounds and the caller's `SCHEDULER_LOCK`
     // serializes it.
-    let r = unsafe { (*s).refcount };
+    let r =  kernel_rust::ptr::as_ref(s).refcount;
     let r = r.saturating_sub(1);
     // SAFETY: as above.
-    unsafe { (*s).refcount = r };
+    kernel_rust::ptr::as_mut(s).refcount = r;
     r == 0
 }
 
@@ -463,13 +463,13 @@ pub unsafe fn proc_shared_unref_locked(s: *mut ProcShared) -> bool {
 /// # Safety
 ///
 /// `s` must be null or an exclusively owned `ProcShared` whose refcount reached zero.
-pub unsafe fn proc_shared_free(s: *mut ProcShared) {
+pub fn proc_shared_free(s: *mut ProcShared) {
     if s.is_null() {
         return;
     }
     // SAFETY: `s` is live and owned here; freeing its tracker releases the process page array and
     // the address space it names.
-    cact_mm::proc_free_pages(unsafe { core::ptr::addr_of_mut!((*s).mm) });
+    cact_mm::proc_free_pages( core::ptr::addr_of_mut!(kernel_rust::ptr::as_mut(s).mm) );
     // `s` is the live allocation owned here.
     cact_mm::kfree((s as *mut c_void) as *mut u8);
 }
@@ -484,16 +484,16 @@ pub fn task_init() {
     set_current_task(ptr::null_mut());
     set_task_list_head(ptr::null_mut());
     // SAFETY: `task_list_tail` is a scheduler global, reset during single-threaded boot.
-    unsafe { task_list_tail = ptr::null_mut() };
+    TASK_LIST_TAIL.set(ptr::null_mut());
     // SAFETY: `next_pid` is a scheduler global, reset during single-threaded boot.
-    unsafe { next_pid = 1 };
+    kernel_rust::sync::set_next_pid(1);
 
     // initialises the scheduler's own spinlock before it is ever used.
     crate::sync::irq_spinlock_init(&raw mut SCHEDULER_LOCK);
     mlfq::mlfq_init();
     timer_wheel::timer_wheel_global_init();
     // SAFETY: `printk` takes a static NUL-terminated byte string.
-     ffi::printk(c"\x01\x36sched: MLFQ, timer wheel, scheduler lock\n".as_ptr().cast()) ;
+    ffi::printk(c"\x01\x36sched: MLFQ, timer wheel, scheduler lock\n".as_ptr().cast());
 }
 
 /// Allocate and initialise a bare idle task: pid 0, ring-0, running, with no
@@ -504,17 +504,17 @@ pub fn task_init() {
 ///
 /// Must be called during single-threaded bring-up (boot, or an AP before that
 /// AP runs any other code).
-pub unsafe fn alloc_idle_task() -> *mut TaskStruct {
+pub fn alloc_idle_task() -> *mut TaskStruct {
     let idle = cact_mm::kmalloc(core::mem::size_of::<TaskStruct>()) as *mut TaskStruct;
     if idle.is_null() {
         return ptr::null_mut();
     }
     // SAFETY: `idle` is a fresh allocation of exactly `TaskStruct`'s size; zeroing it is in
     // bounds.
-     ffi::memory_set(idle as *mut c_void, 0, core::mem::size_of::<TaskStruct>()) ;
+    ffi::memory_set(idle as *mut c_void, 0, core::mem::size_of::<TaskStruct>());
 
     // SAFETY: `idle` is a fresh, exclusively owned `TaskStruct`, now zeroed.
-    let idle_t = unsafe { &mut *idle };
+    let idle_t =  kernel_rust::ptr::as_mut(idle);
     idle_t.pid            = 0;
     idle_t.state          = TaskState::Running;
     idle_t.is_kernel      = 1;
@@ -531,10 +531,10 @@ pub unsafe fn alloc_idle_task() -> *mut TaskStruct {
 /// Must be called once from single-threaded boot after `task_init`, with interrupts disabled.
 pub fn init_scheduler() -> i32 {
     // SAFETY: single-threaded boot; `alloc_idle_task` only allocates and initialises a task.
-    let idle = unsafe { alloc_idle_task() };
+    let idle =  alloc_idle_task();
     if idle.is_null() {
         // SAFETY: `printk` takes a static NUL-terminated byte string.
-         ffi::printk(c"\x01\x33sched: cannot allocate idle task\n".as_ptr().cast()) ;
+        ffi::printk(c"\x01\x33sched: cannot allocate idle task\n".as_ptr().cast());
         return -1;
     }
 
@@ -542,10 +542,10 @@ pub fn init_scheduler() -> i32 {
     set_current_task(idle);
     set_task_list_head(idle);
     // SAFETY: boot-time write to the scheduler tail pointer, before interrupts are enabled.
-    unsafe { task_list_tail = idle };
+    TASK_LIST_TAIL.set(idle);
 
     // SAFETY: `printk` takes a static NUL-terminated byte string.
-     ffi::printk(c"\x01\x36sched: idle task pid 0, circular run queue\n".as_ptr().cast()) ;
+    ffi::printk(c"\x01\x36sched: idle task pid 0, circular run queue\n".as_ptr().cast());
     0
 }
 
@@ -569,7 +569,7 @@ pub(crate) fn calc_highest_mapped_va(pd: *mut u64) -> u32 {
             continue;
         }
         // SAFETY: `pd` is a live PML4 and `pml4i < 512`.
-        let e0 = unsafe { *pd.add(pml4i) };
+        let e0 =  *kernel_rust::ptr::as_ref(kernel_rust::ptr::add(pd, pml4i));
         if e0 & PAGE_PRESENT as u64 == 0 {
             continue;
         }
@@ -579,14 +579,14 @@ pub(crate) fn calc_highest_mapped_va(pd: *mut u64) -> u32 {
                 continue;
             }
             // SAFETY: `pdpt` is a live PDPT reached through the direct map.
-            let e1 = unsafe { *pdpt.add(pdpti) };
+            let e1 =  *kernel_rust::ptr::as_ref(kernel_rust::ptr::add(pdpt, pdpti));
             if e1 & PAGE_PRESENT as u64 == 0 {
                 continue;
             }
             let pdt = cact_mm::vmm_p2v(e1 & ENTRY_MASK) as *const u64;
             for pdi in (0..512).rev() {
                 // SAFETY: `pdt` is a live page directory reached through the direct map.
-                let e2 = unsafe { *pdt.add(pdi) };
+                let e2 =  *kernel_rust::ptr::as_ref(kernel_rust::ptr::add(pdt, pdi));
                 if e2 & PAGE_PRESENT as u64 == 0 || e2 & PAGE_USER as u64 == 0 {
                     continue;
                 }
@@ -601,7 +601,7 @@ pub(crate) fn calc_highest_mapped_va(pd: *mut u64) -> u32 {
                 let pt = cact_mm::vmm_p2v(e2 & ENTRY_MASK) as *const u64;
                 for pti in (0..512).rev() {
                     // SAFETY: `pt` is a live page table reached through the direct map.
-                    let e3 = unsafe { *pt.add(pti) };
+                    let e3 =  *kernel_rust::ptr::as_ref(kernel_rust::ptr::add(pt, pti));
                     if e3 & PAGE_PRESENT as u64 == 0 || e3 & PAGE_USER as u64 == 0 {
                         continue;
                     }
@@ -623,21 +623,21 @@ pub(crate) fn calc_highest_mapped_va(pd: *mut u64) -> u32 {
 pub(crate) fn push_empty_args(p: &ProcMeta, sp: &mut u64) {
     // envp array: a single NULL terminator.
     *sp -= 8;
-    ustack_write_u64(p, *sp, 0);
-    let envp_vaddr = *sp;
+    ustack_write_u64(p, *kernel_rust::ptr::as_ref(sp), 0);
+    let envp_vaddr = *kernel_rust::ptr::as_ref(sp);
 
     // argv array: a single NULL terminator.
     *sp -= 8;
-    ustack_write_u64(p, *sp, 0);
-    let argv_vaddr = *sp;
+    ustack_write_u64(p, *kernel_rust::ptr::as_ref(sp), 0);
+    let argv_vaddr = *kernel_rust::ptr::as_ref(sp);
 
     // Place the 24-byte argc/argv/envp triple so that argc (the initial %rsp)
     // lands 16-byte aligned; the 24-byte triple is not a multiple of 16, so
     // aligning its base here may leave an 8-byte pad below the arrays.
-    *sp = (*sp - 24) & !0xF;
-    ustack_write_u64(p, *sp + 16, envp_vaddr);
-    ustack_write_u64(p, *sp + 8, argv_vaddr);
-    ustack_write_u64(p, *sp, 0);
+    *sp = (*kernel_rust::ptr::as_ref(sp) - 24) & !0xF;
+    ustack_write_u64(p, *kernel_rust::ptr::as_ref(sp) + 16, envp_vaddr);
+    ustack_write_u64(p, *kernel_rust::ptr::as_ref(sp) + 8, argv_vaddr);
+    ustack_write_u64(p, *kernel_rust::ptr::as_ref(sp), 0);
 }
 
 /// # Safety
@@ -662,12 +662,12 @@ pub fn task_set_state(
     };
     // SAFETY: `t` is non-null and, per the contract, a live task, so the field write is in
     // bounds.
-    unsafe { (*t).state = ns };
+    kernel_rust::ptr::as_mut(t).state = ns;
     if ns == TaskState::Ready {
         // SAFETY: `t` is live.
-        let pri = unsafe { (*t).priority };
+        let pri =  kernel_rust::ptr::as_ref(t).priority;
         // SAFETY: `t` is live; the caller holds `SCHEDULER_LOCK` (see # Safety).
-        unsafe { mlfq::mlfq_enqueue_locked(t, pri) };
+        mlfq::mlfq_enqueue_locked(t, pri);
     }
 }
 
@@ -703,14 +703,14 @@ pub fn task_park_state(blocked_state: u32) -> i32 {
         return -1;
     }
     // SAFETY: `cur` is the live current task (non-null checked above).
-    let state = unsafe { (*cur).state };
+    let state =  kernel_rust::ptr::as_ref(cur).state;
     if matches!(state, TaskState::Zombie) {
         // the lock was acquired above.
         crate::sync::irq_spinlock_release(&raw mut SCHEDULER_LOCK);
         return 1;
     }
     // SAFETY: `cur` is live and `SCHEDULER_LOCK` is held.
-    unsafe { (*cur).state = ns };
+    kernel_rust::ptr::as_mut(cur).state = ns;
     // the lock was acquired above.
     crate::sync::irq_spinlock_release(&raw mut SCHEDULER_LOCK);
     0
@@ -737,24 +737,24 @@ pub fn task_park_sigwait(set: u32) -> u32 {
     let mut r = 1u32;
     if !cur.is_null() {
         // SAFETY: `cur` is the live current task (non-null checked above).
-        let state = unsafe { (*cur).state };
+        let state =  kernel_rust::ptr::as_ref(cur).state;
         if matches!(state, TaskState::Zombie) {
             r = 2;
         } else {
             // SAFETY: `cur` is live, so its `proc` field is in bounds.
-            let p = unsafe { (*cur).proc };
+            let p =  kernel_rust::ptr::as_ref(cur).proc;
             // SAFETY: `p` is that task's live `ProcMeta`.
-            let pending = if p.is_null() { 0 } else { unsafe { (*p).pending_signals } };
+            let pending = if p.is_null() { 0 } else {  kernel_rust::ptr::as_ref(p).pending_signals  };
             if (pending & set) != 0 {
                 r = 1;                          // already pending: do not park
             } else {
                 if !p.is_null() {
                     // SAFETY: `p` is live and the lock is held, so a signal
                     // raised from here on finds the waiter marked.
-                    unsafe { (*p).sigwait_set = set };
+                    kernel_rust::ptr::as_mut(p).sigwait_set = set;
                 }
                 // SAFETY: `cur` is live and the lock is held.
-                unsafe { (*cur).state = TaskState::Sleeping };
+                kernel_rust::ptr::as_mut(cur).state = TaskState::Sleeping;
                 r = 0;
             }
         }

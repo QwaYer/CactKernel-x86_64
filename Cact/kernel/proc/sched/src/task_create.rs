@@ -12,7 +12,7 @@ use crate::mlfq;
 use crate::sync::{irq_spinlock_acquire, irq_spinlock_release};
 use crate::task::{
     kstack_alloc, kstack_free, calc_highest_mapped_va, current_task, free_user_stack_pages, map_user_stack_in_pd,
-    next_pid, proc_shared_alloc, push_empty_args, task_list_add, task_setup_sigreturn, task_zero_init,
+    proc_shared_alloc, push_empty_args, task_list_add, task_setup_sigreturn, task_zero_init,
     ustack_write_u64, ProcMeta, TaskStruct, SCHEDULER_LOCK, KERNEL_BASE, KERNEL_STACK_SIZE,
     USER_CODE_SEL, USER_DATA_SEL, USER_STACK_BYTES, USER_STACK_PAGES,
 };
@@ -21,7 +21,7 @@ use crate::task::{
 /// (a `'static` kernel function).
 pub fn spawn(entry_point: *const c_void) -> *mut TaskStruct {
     // SAFETY: `entry_point` points at a `'static` kernel function.
-     create_task(entry_point) 
+    create_task(entry_point)
 }
 
 /// # Safety
@@ -42,7 +42,7 @@ pub fn create_task(entry_point: *const c_void) -> *mut TaskStruct {
     }
 
     // SAFETY: `kstack_alloc` has no preconditions and returns a live stack or null.
-    let stack = unsafe { kstack_alloc() };
+    let stack =  kstack_alloc();
     if stack.is_null() {
         // `p` is a live allocation owned here.
         cact_mm::kfree((p as *mut c_void) as *mut u8);
@@ -53,7 +53,7 @@ pub fn create_task(entry_point: *const c_void) -> *mut TaskStruct {
 
     if !task_zero_init(t, p) {
         // SAFETY: `stack` is a live kernel stack owned here.
-        unsafe { kstack_free(stack as *mut c_void) };
+        kstack_free(stack as *mut c_void);
         // `p` is a live allocation owned here.
         cact_mm::kfree((p as *mut c_void) as *mut u8);
         // `t` is a live allocation owned here.
@@ -62,9 +62,9 @@ pub fn create_task(entry_point: *const c_void) -> *mut TaskStruct {
     }
 
     // SAFETY: `t`/`p` are fresh, exclusively owned structures initialised by `task_zero_init`.
-    let t_ref = unsafe { &mut *t };
+    let t_ref =  kernel_rust::ptr::as_mut(t);
     // SAFETY: as above, for the `ProcMeta`.
-    let p_ref = unsafe { &mut *p };
+    let p_ref =  kernel_rust::ptr::as_mut(p);
 
     let stack_top = stack as usize + KERNEL_STACK_SIZE;
     // Six callee-saved slots for `switch_to`, the trampoline it returns to, and
@@ -75,7 +75,7 @@ pub fn create_task(entry_point: *const c_void) -> *mut TaskStruct {
     // start exactly on the 16-aligned stack top.
     // SAFETY: `stack` is a live `KERNEL_STACK_SIZE`-byte kernel stack, so the top 9 words lie
     // inside it.
-    let frame = unsafe { core::slice::from_raw_parts_mut((stack_top - 9 * 8) as *mut u64, 9) };
+    let frame =  kernel_rust::ptr::slice_mut((stack_top - 9 * 8) as *mut u64, 9);
     let tramp = ffi::kernel_trampoline_addr();
     frame[0] = 0;
     frame[1] = 0;
@@ -89,10 +89,10 @@ pub fn create_task(entry_point: *const c_void) -> *mut TaskStruct {
 
     t_ref.esp = (stack_top - 9 * 8) as u64;
     // SAFETY: `next_pid` is a scheduler-owned global, read under `SCHEDULER_LOCK`.
-    let pid = unsafe { next_pid };
+    let pid = kernel_rust::sync::next_pid();
     t_ref.pid = pid;
     // SAFETY: `next_pid` is a scheduler-owned global, incremented under `SCHEDULER_LOCK`.
-    unsafe { next_pid = pid + 1 };
+    kernel_rust::sync::set_next_pid(pid + 1);
     t_ref.is_kernel      = 1;
     t_ref.page_directory = ptr::null_mut();
     p_ref.stack_base     = stack as *mut c_void;
@@ -100,9 +100,9 @@ pub fn create_task(entry_point: *const c_void) -> *mut TaskStruct {
     // `SCHEDULER_LOCK` is the scheduler's global spinlock.
     irq_spinlock_acquire(&raw mut SCHEDULER_LOCK);
     // SAFETY: `t_ref` is live and the lock is held.
-    unsafe { task_list_add(t_ref as *mut TaskStruct) };
+    task_list_add(t_ref as *mut TaskStruct);
     // SAFETY: `t_ref` is live and the lock is held.
-    unsafe { mlfq::mlfq_enqueue_locked(t_ref as *mut TaskStruct, t_ref.priority) };
+    mlfq::mlfq_enqueue_locked(t_ref as *mut TaskStruct, t_ref.priority);
     // the lock was acquired above.
     irq_spinlock_release(&raw mut SCHEDULER_LOCK);
 
@@ -123,7 +123,7 @@ fn create_user_task_internal(entry_point: *const c_void, add_to_list: bool) -> *
     }
 
     // SAFETY: `kstack_alloc` has no preconditions and returns a live stack or null.
-    let kstack = unsafe { kstack_alloc() };
+    let kstack =  kstack_alloc();
     if kstack.is_null() {
         // `p` and `t` are live allocations owned here.
         cact_mm::kfree((p as *mut c_void) as *mut u8);
@@ -139,10 +139,10 @@ fn create_user_task_internal(entry_point: *const c_void, add_to_list: bool) -> *
         if page.is_null() {
             for page in &ustack_pages[..i] {
                 // each entry is a page allocated by `kalloc` above.
-                cact_mm::free_page((*page) as *mut u8);
+                cact_mm::free_page((*kernel_rust::ptr::as_ref(page)) as *mut u8);
             }
             // SAFETY: `kstack` is a live kernel stack owned here.
-            unsafe { kstack_free(kstack as *mut c_void) };
+            kstack_free(kstack as *mut c_void);
             // `p` is a live allocation owned here.
             cact_mm::kfree((p as *mut c_void) as *mut u8);
             // `t` is a live allocation owned here.
@@ -158,7 +158,7 @@ fn create_user_task_internal(entry_point: *const c_void, add_to_list: bool) -> *
             cact_mm::free_page((page) as *mut u8);
         }
         // SAFETY: `kstack` is a live kernel stack owned here.
-        unsafe { kstack_free(kstack as *mut c_void) };
+        kstack_free(kstack as *mut c_void);
         // `p` is a live allocation owned here.
         cact_mm::kfree((p as *mut c_void) as *mut u8);
         // `t` is a live allocation owned here.
@@ -167,9 +167,9 @@ fn create_user_task_internal(entry_point: *const c_void, add_to_list: bool) -> *
     }
 
     // SAFETY: `t`/`p` are fresh, exclusively owned structures initialised by `task_zero_init`.
-    let t_ref = unsafe { &mut *t };
+    let t_ref =  kernel_rust::ptr::as_mut(t);
     // SAFETY: as above, for the `ProcMeta`.
-    let p_ref = unsafe { &mut *p };
+    let p_ref =  kernel_rust::ptr::as_mut(p);
 
     let ustack_virt: u64 = (KERNEL_BASE - USER_STACK_BYTES) as u64;
 
@@ -178,7 +178,7 @@ fn create_user_task_internal(entry_point: *const c_void, add_to_list: bool) -> *
     // and the IRETQ frame that trampoline pops: rip, cs, rflags, rsp, ss.
     // SAFETY: `kstack` is a live `KERNEL_STACK_SIZE`-byte kernel stack, so the top 12 words lie
     // inside it.
-    let frame = unsafe { core::slice::from_raw_parts_mut((stack_top - 12 * 8) as *mut u64, 12) };
+    let frame =  kernel_rust::ptr::slice_mut((stack_top - 12 * 8) as *mut u64, 12);
     let tramp = ffi::user_trampoline_addr();
     frame[0] = 0;
     frame[1] = 0;
@@ -205,10 +205,10 @@ fn create_user_task_internal(entry_point: *const c_void, add_to_list: bool) -> *
     frame[10] = sp;
 
     // SAFETY: `next_pid` is a scheduler-owned global, read under `SCHEDULER_LOCK`.
-    let pid = unsafe { next_pid };
+    let pid = kernel_rust::sync::next_pid();
     t_ref.pid = pid;
     // SAFETY: `next_pid` is a scheduler-owned global, incremented under `SCHEDULER_LOCK`.
-    unsafe { next_pid = pid + 1 };
+    kernel_rust::sync::set_next_pid(pid + 1);
     t_ref.is_kernel = 0;
 
     let cur_raw = current_task();
@@ -220,11 +220,11 @@ fn create_user_task_internal(entry_point: *const c_void, add_to_list: bool) -> *
         p_ref.egid = 0;
     } else {
         // SAFETY: `cur_raw` is the live current task (non-null checked here).
-        let cur_proc = unsafe { (*cur_raw).proc };
+        let cur_proc =  kernel_rust::ptr::as_ref(cur_raw).proc;
         // SAFETY: `cur_proc` is that task's live `ProcMeta`.
-        let cp = unsafe { &*cur_proc };
+        let cp =  kernel_rust::ptr::as_ref(cur_proc);
         // SAFETY: `cur_raw` is live.
-        p_ref.parent_pid = unsafe { (*cur_raw).pid };
+        p_ref.parent_pid =  kernel_rust::ptr::as_ref(cur_raw).pid;
         p_ref.uid  = cp.uid;
         p_ref.gid  = cp.gid;
         p_ref.euid = cp.euid;
@@ -235,9 +235,9 @@ fn create_user_task_internal(entry_point: *const c_void, add_to_list: bool) -> *
         // `SCHEDULER_LOCK` is the scheduler's global spinlock.
         irq_spinlock_acquire(&raw mut SCHEDULER_LOCK);
         // SAFETY: `t_ref` is live and the lock is held.
-        unsafe { task_list_add(t_ref as *mut TaskStruct) };
+        task_list_add(t_ref as *mut TaskStruct);
         // SAFETY: `t_ref` is live and the lock is held.
-        unsafe { mlfq::mlfq_enqueue_locked(t_ref as *mut TaskStruct, t_ref.priority) };
+        mlfq::mlfq_enqueue_locked(t_ref as *mut TaskStruct, t_ref.priority);
         // the lock was acquired above.
         irq_spinlock_release(&raw mut SCHEDULER_LOCK);
     }
@@ -267,15 +267,15 @@ pub fn create_task_with_entry(
     }
     // SAFETY: `t` is the freshly created user task (non-null checked above), exclusively owned
     // here.
-    let t_ref = unsafe { &mut *t };
+    let t_ref =  kernel_rust::ptr::as_mut(t);
     // SAFETY: `t_ref.proc` was set by creation and points at a live `ProcMeta`.
-    let p = unsafe { &mut *t_ref.proc };
+    let p =  kernel_rust::ptr::as_mut(t_ref.proc);
 
     // SAFETY: `pd` is the caller's live address space (see # Safety).
-    let shared =  proc_shared_alloc(pd) ;
+    let shared =  proc_shared_alloc(pd);
     if shared.is_null() {
         // SAFETY: `p.stack_base` is this task's live kernel stack.
-        unsafe { kstack_free(p.stack_base) };
+        kstack_free(p.stack_base);
         free_user_stack_pages(p);
         // `p` is a live allocation owned here.
         cact_mm::kfree((p as *mut ProcMeta as *mut c_void) as *mut u8);
@@ -288,47 +288,47 @@ pub fn create_task_with_entry(
 
     // SAFETY: `shared.mm` is the live thread-group tracker and `tracker` the caller's live
     // tracker (see # Safety); the copy stays inside both.
-    unsafe {
+
         ffi::memory_copy(
-            core::ptr::addr_of_mut!((*shared).mm) as *mut c_void,
+            core::ptr::addr_of_mut!(kernel_rust::ptr::as_mut(shared).mm) as *mut c_void,
             tracker as *const c_void,
             core::mem::size_of::<ProcPageTracker>(),
         )
-    };
+;
     t_ref.page_directory = pd;
 
     // SAFETY: `t_ref.esp` points at the task's initial kernel-stack frame.
     let stk = t_ref.esp as *mut u64;
     // SAFETY: `stk` is that frame's base, so offset 7 (the IRETQ RIP slot) is in bounds.
-    let rip_slot = unsafe { stk.add(7) };
+    let rip_slot =  kernel_rust::ptr::add(stk, 7);
     // SAFETY: `rip_slot` is that in-bounds slot.
-    unsafe { *rip_slot = entry as u64 };
+    *kernel_rust::ptr::as_mut(rip_slot) = entry as u64;
 
     map_user_stack_in_pd(pd, p);
 
     let highest = calc_highest_mapped_va(pd) as u64;
     // SAFETY: `shared` is the live thread-group state installed above.
-    unsafe { (*shared).brk_start = highest };
+    kernel_rust::ptr::as_mut(shared).brk_start = highest;
     // SAFETY: `shared` is live.
-    unsafe { (*shared).brk_current = highest };
+    kernel_rust::ptr::as_mut(shared).brk_current = highest;
 
     let ustack_top = p.ustack_virt + USER_STACK_BYTES as u64;
     let mut sp = ustack_top;
     push_empty_args(p, &mut sp);
     // SAFETY: `stk` is the frame base, so offset 10 (the IRETQ RSP slot) is in bounds.
-    let rsp_slot = unsafe { stk.add(10) };
+    let rsp_slot =  kernel_rust::ptr::add(stk, 10);
     // SAFETY: `rsp_slot` is that in-bounds slot.
-    unsafe { *rsp_slot = sp };
+    *kernel_rust::ptr::as_mut(rsp_slot) = sp;
 
     // SAFETY: `t_ref` is live; installing its sigreturn trampoline is part of creation.
-     task_setup_sigreturn(t_ref as *mut TaskStruct) ;
+    task_setup_sigreturn(t_ref as *mut TaskStruct);
 
     // `SCHEDULER_LOCK` is the scheduler's global spinlock.
     irq_spinlock_acquire(&raw mut SCHEDULER_LOCK);
     // SAFETY: `t_ref` is live and the lock is held.
-    unsafe { task_list_add(t_ref as *mut TaskStruct) };
+    task_list_add(t_ref as *mut TaskStruct);
     // SAFETY: `t_ref` is live and the lock is held.
-    unsafe { mlfq::mlfq_enqueue_locked(t_ref as *mut TaskStruct, t_ref.priority) };
+    mlfq::mlfq_enqueue_locked(t_ref as *mut TaskStruct, t_ref.priority);
     // the lock was acquired above.
     irq_spinlock_release(&raw mut SCHEDULER_LOCK);
 
@@ -353,17 +353,17 @@ pub fn create_elf_task(path: *const u8) -> *mut TaskStruct {
 
     // SAFETY: `t` is the freshly created user task (non-null checked above), exclusively owned
     // here.
-    let t_ref = unsafe { &mut *t };
+    let t_ref =  kernel_rust::ptr::as_mut(t);
     // SAFETY: `t_ref.proc` was set by creation and points at a live `ProcMeta`.
-    let p = unsafe { &mut *t_ref.proc };
+    let p =  kernel_rust::ptr::as_mut(t_ref.proc);
 
     // The thread group's shared state: refcount 1, the address space owns the
     // page tracker.  The ELF loader files every image page into `shared.mm`.
     // SAFETY: `pd` is the address space created above and owned here.
-    let shared =  proc_shared_alloc(pd) ;
+    let shared =  proc_shared_alloc(pd);
     if shared.is_null() {
         // SAFETY: `p.stack_base` is this task's live kernel stack.
-        unsafe { kstack_free(p.stack_base) };
+        kstack_free(p.stack_base);
         free_user_stack_pages(p);
         // `p` is a live allocation owned here.
         cact_mm::kfree((p as *mut ProcMeta as *mut c_void) as *mut u8);
@@ -381,7 +381,7 @@ pub fn create_elf_task(path: *const u8) -> *mut TaskStruct {
     let mut interp_path = [0u8; 256];
     // SAFETY: `path` is a NUL-terminated kernel string and `interp_path` a live 256-byte buffer.
     let has_interp =
-         ffi::elf_get_interp_path(path, interp_path.as_mut_ptr(), 256)  > 0;
+        ffi::elf_get_interp_path(path, interp_path.as_mut_ptr(), 256)  > 0;
     let mut interp_info = ffi::InterpInfo {
         main_entry:  0,
         main_base:   0,
@@ -393,22 +393,22 @@ pub fn create_elf_task(path: *const u8) -> *mut TaskStruct {
     let entry = if has_interp {
         // SAFETY: all pointers are live: `path`/`interp_path` are strings, `pd` the address
         // space just created, `shared.mm` the task's tracker and `interp_info` a live local.
-        unsafe {
+
             ffi::load_elf_interp(
                 path,
                 interp_path.as_ptr(),
                 pd,
-                core::ptr::addr_of_mut!((*shared).mm),
+                core::ptr::addr_of_mut!(kernel_rust::ptr::as_mut(shared).mm),
                 core::ptr::addr_of_mut!(interp_info),
             )
-        }
+
     } else {
         // SAFETY: as above, without the interpreter.
-        unsafe { ffi::load_elf(path, pd, core::ptr::addr_of_mut!((*shared).mm)) }
+        ffi::load_elf(path, pd, core::ptr::addr_of_mut!(kernel_rust::ptr::as_mut(shared).mm))
     };
     if entry.is_null() {
         // SAFETY: `p.stack_base` is this task's live kernel stack.
-        unsafe { kstack_free(p.stack_base) };
+        kstack_free(p.stack_base);
         free_user_stack_pages(p);
         // The loader already released the tracker array and address space.
         // `shared` is a live allocation owned here.
@@ -426,14 +426,14 @@ pub fn create_elf_task(path: *const u8) -> *mut TaskStruct {
 
     // Load symbol table for crash traces
     // SAFETY: `path` is a live string and `p` this task's live `ProcMeta`.
-     ffi::elf_load_exec_symtab(path, p as *mut ProcMeta as *mut c_void) ;
+    ffi::elf_load_exec_symtab(path, p as *mut ProcMeta as *mut c_void);
 
     // SAFETY: `t_ref.esp` points at the task's initial kernel-stack frame.
     let stk = t_ref.esp as *mut u64;
     // SAFETY: `stk` is the frame base, so offset 7 (the IRETQ RIP slot) is in bounds.
-    let rip_slot = unsafe { stk.add(7) };
+    let rip_slot =  kernel_rust::ptr::add(stk, 7);
     // SAFETY: `rip_slot` is that in-bounds slot.
-    unsafe { *rip_slot = entry as u64 };
+    *kernel_rust::ptr::as_mut(rip_slot) = entry as u64;
 
     map_user_stack_in_pd(pd, p);
 
@@ -446,19 +446,19 @@ pub fn create_elf_task(path: *const u8) -> *mut TaskStruct {
         let main_node = ffi::vfs_walk_path_follow(root_node, path, core::ptr::null_mut());
         let brk = if !main_node.is_null() {
             // SAFETY: `main_node` is a live VFS node (non-null checked here).
-             ffi::elf_get_brk_start(main_node) 
+            ffi::elf_get_brk_start(main_node)
         } else {
             highest
         };
         // SAFETY: `shared` is the live thread-group state installed above.
-        unsafe { (*shared).brk_start = brk };
+        kernel_rust::ptr::as_mut(shared).brk_start = brk;
         // SAFETY: `shared` is live.
-        unsafe { (*shared).brk_current = brk };
+        kernel_rust::ptr::as_mut(shared).brk_current = brk;
     } else {
         // SAFETY: `shared` is the live thread-group state installed above.
-        unsafe { (*shared).brk_start = highest };
+        kernel_rust::ptr::as_mut(shared).brk_start = highest;
         // SAFETY: `shared` is live.
-        unsafe { (*shared).brk_current = highest };
+        kernel_rust::ptr::as_mut(shared).brk_current = highest;
     }
 
     let ustack_top = p.ustack_virt + USER_STACK_BYTES as u64;
@@ -492,19 +492,19 @@ pub fn create_elf_task(path: *const u8) -> *mut TaskStruct {
 
     push_empty_args(p, &mut sp);
     // SAFETY: `stk` is the frame base, so offset 10 (the IRETQ RSP slot) is in bounds.
-    let rsp_slot = unsafe { stk.add(10) };
+    let rsp_slot =  kernel_rust::ptr::add(stk, 10);
     // SAFETY: `rsp_slot` is that in-bounds slot.
-    unsafe { *rsp_slot = sp };
+    *kernel_rust::ptr::as_mut(rsp_slot) = sp;
 
     // SAFETY: `t_ref` is live; installing its sigreturn trampoline is part of creation.
-     task_setup_sigreturn(t_ref as *mut TaskStruct) ;
+    task_setup_sigreturn(t_ref as *mut TaskStruct);
 
     // `SCHEDULER_LOCK` is the scheduler's global spinlock.
     irq_spinlock_acquire(&raw mut SCHEDULER_LOCK);
     // SAFETY: `t_ref` is live and the lock is held.
-    unsafe { task_list_add(t_ref as *mut TaskStruct) };
+    task_list_add(t_ref as *mut TaskStruct);
     // SAFETY: `t_ref` is live and the lock is held.
-    unsafe { mlfq::mlfq_enqueue_locked(t_ref as *mut TaskStruct, t_ref.priority) };
+    mlfq::mlfq_enqueue_locked(t_ref as *mut TaskStruct, t_ref.priority);
     // the lock was acquired above.
     irq_spinlock_release(&raw mut SCHEDULER_LOCK);
 

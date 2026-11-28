@@ -43,7 +43,7 @@ fn cpuid(leaf: u32, subleaf: u32) -> (u32, u32, u32, u32) {
     let (mut a, mut b, mut c, mut d) = (0u32, 0u32, 0u32, 0u32);
     // SAFETY: `cact_cpuid` writes exactly the four out-pointers it is handed and
     // reads nothing else; the locals are live for the whole call.
-     ffi::cact_cpuid(leaf, subleaf, &mut a, &mut b, &mut c, &mut d) ;
+    ffi::cact_cpuid(leaf, subleaf, &mut a, &mut b, &mut c, &mut d);
     (a, b, c, d)
 }
 
@@ -105,7 +105,7 @@ pub fn cpu_topo_init() {
 
     // SAFETY: `cpu_topo_init` runs once during single-threaded boot, before any
     // reader of `TOPO` can run.
-    let st = unsafe { &mut *TOPO.get() };
+    let st =  kernel_rust::ptr::as_mut(TOPO.get());
     st.valid = probed.is_some();
     st.threads_per_core = topo.threads_per_core;
     st.cores_per_package = topo.cores_per_package;
@@ -128,7 +128,7 @@ pub fn cpu_topo_init() {
 fn with<R>(f: impl FnOnce(&CpuTopo) -> R) -> R {
     // SAFETY: `TOPO` is written once by `cpu_topo_init` at boot and only read
     // afterwards, so a shared borrow cannot race a writer.
-    let st = unsafe { &*TOPO.get() };
+    let st =  kernel_rust::ptr::as_ref(TOPO.get());
     f(st)
 }
 

@@ -402,3 +402,108 @@ pub fn has_monitor() -> bool {
     // SAFETY: no preconditions; a CPUID-derived value.
     unsafe { sys::cpu_has_monitor() != 0 }
 }
+
+/// Read the calling CPU's LAPIC-independent index from its `%gs` block (the
+/// `self_index` word at `%gs:0`), set by `percpu_gs_init` on every core.
+pub fn percpu_self_index() -> u32 {
+    let idx: u32;
+    // SAFETY: reads `%gs:0` (this CPU's `self_index`) into `idx` and touches no
+    // other state; `readonly` says the load does not write memory.
+    unsafe {
+        core::arch::asm!("mov {0:e}, gs:[0]", out(reg) idx,
+                         options(nostack, readonly));
+    }
+    idx
+}
+
+/// Invalidate the TLB entry for `va` on the calling CPU (`invlpg`).
+pub fn invalidate_page(va: u64) {
+    // SAFETY: `invlpg` reads no memory and only invalidates one TLB entry.
+    unsafe { core::arch::asm!("invlpg [{}]", in(reg) va, options(nostack)); }
+}
+
+/// Load task register `sel` (`ltr`) on the calling CPU, installing
+/// `sel`'s TSS.
+pub fn load_task_register(sel: u16) {
+    // SAFETY: `sel` must name a GDT TSS descriptor; reads and writes no memory.
+    unsafe { core::arch::asm!("ltr {0:x}", in(reg) sel, options(nomem, nostack)); }
+}
+
+/// Read the calling CPU's task-register selector (`str`).
+pub fn read_task_register() -> u16 {
+    let sel: u16;
+    // SAFETY: `str` only copies the current selector into a register.
+    unsafe { core::arch::asm!("str {0:x}", out(reg) sel, options(nomem, nostack)); }
+    sel
+}
+
+/// Halt the calling CPU until the next interrupt (`hlt`).
+pub fn halt_once() {
+    // SAFETY: `hlt` halts this CPU until an interrupt and touches no memory.
+    unsafe { core::arch::asm!("hlt", options(nomem, nostack)); }
+}
+
+/// Park the calling CPU forever in a `cli; hlt` loop — an AP with no work.
+pub fn park_forever() -> ! {
+    loop {
+        // SAFETY: masks interrupts and halts this CPU; touches no memory.
+        unsafe { core::arch::asm!("cli; hlt", options(nomem, nostack)); }
+    }
+}
+
+/// MONITOR a private, never-written word and `sti; mwait` with hint `hint`
+/// (ECX bit 0 requests interrupt-break), so the core wakes only on an
+/// interrupt.  Only valid when `has_monitor()`.
+pub fn monitor_mwait_idle(hint: u32) {
+    let line: u32 = 0;
+    // SAFETY: `monitor`/`mwait` only affect this CPU's idle state; the monitored
+    // address is a live stack local nothing writes, so MWAIT wakes on an
+    // interrupt.
+    unsafe {
+        core::arch::asm!(
+            "monitor",
+            in("eax") (&line as *const u32) as u32,
+            in("ecx") 0u32,
+            in("edx") 0u32,
+            options(nostack)
+        );
+        core::arch::asm!(
+            "sti; mwait",
+            in("eax") hint,
+            in("ecx") 1u32,
+            options(nostack)
+        );
+    }
+}
+
+/// Leave the kernel for ring 3: load `pd` into CR3, load the user data
+/// selectors, `swapgs`, and `iretq` to `entry` on user stack `sp`.  Never
+/// returns.
+pub fn enter_user_mode(pd: u64, sp: u64, entry: u64) -> ! {
+    // SAFETY: the caller has built `pd`, `sp` and `entry` for the user task;
+    // the sequence is the kernel's single ring-3 entry, matching SWAPGS_OUT in
+    // context.inc.  `iretq` never returns.
+    unsafe {
+        core::arch::asm!(
+            "mov cr3, {pd}",
+            "mov ds, {sel:x}",
+            "mov es, {sel:x}",
+            "mov fs, {sel:x}",
+            "cli",
+            "swapgs",
+            "push {ss}",
+            "push {sp}",
+            "push 0x202",
+            "push {cs}",
+            "push {entry}",
+            "iretq",
+            pd    = in(reg) pd,
+            sel   = in(reg) 0x23u16,
+            ss    = in(reg) 0x23u64,
+            cs    = in(reg) 0x1Bu64,
+            sp    = in(reg) sp,
+            entry = in(reg) entry,
+            options(noreturn),
+        );
+    }
+}

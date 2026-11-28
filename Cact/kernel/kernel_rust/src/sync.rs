@@ -306,6 +306,33 @@ static mut TASK_LIST_HEAD: *mut c_void = core::ptr::null_mut();
 #[export_name = "next_pid"]
 pub static mut NEXT_PID: u32 = 1;
 
+/// Read the next-pid counter (`next_pid`).
+pub fn next_pid() -> u32 {
+    // SAFETY: `NEXT_PID` is this crate's own global; a by-value read under the
+    // scheduler lock the caller holds.
+    unsafe { core::ptr::addr_of!(NEXT_PID).read() }
+}
+
+/// Overwrite the next-pid counter (called once at boot).
+pub fn set_next_pid(v: u32) {
+    // SAFETY: as above; callers serialise on the scheduler lock or run at boot.
+    unsafe { core::ptr::addr_of_mut!(NEXT_PID).write(v) };
+}
+
+/// Reserve and return the next pid, advancing the counter.
+pub fn alloc_pid() -> u32 {
+    let p = next_pid();
+    set_next_pid(p.wrapping_add(1));
+    p
+}
+
+/// Wake up to `count` waiters on the futex word `uaddr` in address space `pd`.
+pub fn futex_wake_addr(pd: *mut u64, uaddr: *mut u32, count: i32) -> i32 {
+    // SAFETY: `pd` is a live address space and `uaddr` a valid word in it; the
+    // C routine keys the wake on `(pd, uaddr)` and does not dereference `uaddr`.
+    unsafe { sys::cact_futex_wake_addr(pd, uaddr, count) }
+}
+
 /// The scheduler's global IRQ spinlock, the C `scheduler_lock` symbol.
 #[export_name = "scheduler_lock"]
 pub static mut SCHEDULER_LOCK: irq_spinlock_t = irq_spinlock_t::new();

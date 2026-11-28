@@ -59,9 +59,41 @@ pub fn slice_mut<'a, T>(p: *mut T, len: usize) -> &'a mut [T] {
     unsafe { core::slice::from_raw_parts_mut(p, len) }
 }
 
-/// Advance a pointer by `count` elements (`p.add(count)`) without dereferencing.
-/// The caller guarantees the result stays within the same allocated object.
-pub fn add<T>(p: *const T, count: usize) -> *const T {
+/// Advance a pointer by `count` elements (`p.add(count)`).  The caller
+/// guarantees the result stays within the same allocated object.  Returned as
+/// `*mut` so both read and write callers can use the result.
+pub fn add<T>(p: *const T, count: usize) -> *mut T {
     // SAFETY: the caller guarantees the result stays in `p`'s allocation.
-    unsafe { p.add(count) }
+    unsafe { (p as *mut T).add(count) }
+}
+
+/// Offset a pointer by `count` elements (`p.offset(count)`), which may be
+/// negative.  The caller guarantees the result stays within the allocation.
+pub fn offset<T>(p: *const T, count: isize) -> *mut T {
+    // SAFETY: the caller guarantees the result stays in `p`'s allocation.
+    unsafe { (p as *mut T).offset(count) }
+}
+
+/// Read a value through a possibly-unaligned pointer from the C side.
+pub fn read_unaligned<T: Copy>(p: *const T) -> T {
+    // SAFETY: the caller holds the C-boundary contract (a live, readable object).
+    unsafe { core::ptr::read_unaligned(p) }
+}
+
+/// Write a value through a possibly-unaligned pointer.
+pub fn write_unaligned<T>(p: *mut T, value: T) {
+    // SAFETY: the caller holds the C-boundary contract (a live, writable object).
+    unsafe { core::ptr::write_unaligned(p, value) };
+}
+
+/// Volatile read of a `Copy` value (MMIO / shared-with-hardware memory).
+pub fn read_volatile<T: Copy>(p: *const T) -> T {
+    // SAFETY: the caller guarantees `p` names a live, readable object.
+    unsafe { core::ptr::read_volatile(p) }
+}
+
+/// Volatile write of a value (MMIO / shared-with-hardware memory).
+pub fn write_volatile<T>(p: *mut T, value: T) {
+    // SAFETY: the caller guarantees `p` names a live, writable object.
+    unsafe { core::ptr::write_volatile(p, value) };
 }

@@ -55,7 +55,7 @@ fn state() -> &'static mut BalanceState {
     // SAFETY: `BALANCE_STATE` is written once by `energy_balance_init` during boot and only
     // read afterwards from `energy_balance_tick`, which the master core runs once per scheduler
     // tick; no worker core ever touches it, so this reference is not aliased concurrently.
-    unsafe { &mut *BALANCE_STATE.get() }
+    kernel_rust::ptr::as_mut(BALANCE_STATE.get())
 }
 
 fn is_online_worker(cpu: u32) -> bool {
@@ -169,7 +169,7 @@ pub fn energy_balance_migrate(src: u32, dst: u32, pid: u32) -> i32 {
     // the master's tick/idle path, which does not hold it.
     irq_spinlock_acquire(&raw mut crate::task::SCHEDULER_LOCK);
     // SAFETY: the lock is held, so `src`'s ready queues are stable for the move.
-    let moved = unsafe { mlfq::mlfq_migrate_locked(src, dst, pid) };
+    let moved =  mlfq::mlfq_migrate_locked(src, dst, pid);
     // pairs with the acquire above.
     irq_spinlock_release(&raw mut crate::task::SCHEDULER_LOCK);
 

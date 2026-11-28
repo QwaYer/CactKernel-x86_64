@@ -102,7 +102,7 @@ fn state() -> &'static mut EnergyState {
     // SAFETY: `ENERGY_STATE` is the governor's private global; every caller of `state()` holds
     // `ENERGY_LOCK` (see `lock`/`unlock` and `query`), so the reference is exclusive for the
     // duration of that critical section.
-    unsafe { &mut *ENERGY_STATE.get() }
+    kernel_rust::ptr::as_mut(ENERGY_STATE.get())
 }
 
 fn lock() {
@@ -140,64 +140,61 @@ const MADT_LOCAL_X2APIC_LEN: usize = 16;
 // ACPI_TABLE_MADT = table header (36) + UINT32 Address + UINT32 Flags (44).
 const MADT_HEADER_LEN: usize = 44;
 
-unsafe extern "C" {
-    fn AcpiGetTable(signature: *const u8, instance: u32, out_table: *mut *mut u8) -> u32;
-}
 
-unsafe fn enumerate_madt_workers(st: &mut EnergyState, bsp_lapic: u32) {
+fn enumerate_madt_workers(st: &mut EnergyState, bsp_lapic: u32) {
     let mut table: *mut u8 = ptr::null_mut();
     // SAFETY: `AcpiGetTable` fills `table` and returns AE_OK on success; ACPI is initialised by
     // the time this runs.
-    let rc = unsafe { AcpiGetTable(c"APIC".as_ptr().cast(), 1, &mut table) };
+    let rc = kernel_rust::acpi::get_table(c"APIC".as_ptr().cast(), 1, &mut table);
     if rc != AE_OK || table.is_null() {
         return;
     }
 
     let base = table as *const u8;
     // SAFETY: the MADT header is at least 8 bytes, so the length word at offset 4 is in bounds.
-    let length_p = unsafe { base.add(4) } as *const u32;
+    let length_p =  kernel_rust::ptr::add(base, 4)  as *const u32;
     // SAFETY: `length_p` is a valid, possibly-unaligned pointer inside the table.
-    let length = unsafe { ptr::read_unaligned(length_p) } as usize;
+    let length = kernel_rust::ptr::read_unaligned(length_p) as usize;
     // SAFETY: `apic_x2apic_mode` reports the boot-selected APIC mode and has no preconditions.
-    let x2apic =  ffi::apic_x2apic_mode() ;
+    let x2apic =  ffi::apic_x2apic_mode();
     let mut off = MADT_HEADER_LEN;
 
     while off + 2 <= length && (st.present_count as usize) < MAX_CORES {
         // SAFETY: the loop guard `off + 2 <= length` keeps this byte inside the table.
-        let sub_type_p = unsafe { base.add(off) };
+        let sub_type_p =  kernel_rust::ptr::add(base, off);
         // SAFETY: `sub_type_p` is that in-bounds byte.
-        let sub_type = unsafe { *sub_type_p };
+        let sub_type = *kernel_rust::ptr::as_ref(sub_type_p);
         // SAFETY: as above, the second byte of the sub-entry header is in bounds.
-        let sub_len_p = unsafe { base.add(off + 1) };
+        let sub_len_p =  kernel_rust::ptr::add(base, off + 1);
         // SAFETY: `sub_len_p` is that in-bounds byte.
-        let sub_len = unsafe { *sub_len_p } as usize;
+        let sub_len = *kernel_rust::ptr::as_ref(sub_len_p) as usize;
         if sub_len == 0 {
             break;
         }
 
         /* Both encodings may be present for the same processor; take the id
-         * and flags from whichever this entry carries. */
+        * and flags from whichever this entry carries. */
         let entry = if sub_type == MADT_TYPE_LOCAL_APIC && sub_len >= MADT_LOCAL_APIC_LEN {
             // SAFETY: `sub_len >= MADT_LOCAL_APIC_LEN` (8), so the id byte and flags word lie
             // inside this sub-entry.
-            let id_p = unsafe { base.add(off + 3) };
+            let id_p =  kernel_rust::ptr::add(base, off + 3);
             // SAFETY: `id_p` is that in-bounds byte.
-            let id = unsafe { *id_p } as u32;
+            let id = *kernel_rust::ptr::as_ref(id_p) as u32;
             // SAFETY: `off + 4` is inside the 8-byte sub-entry.
-            let flags_p = unsafe { base.add(off + 4) } as *const u32;
+            let flags_p =  kernel_rust::ptr::add(base, off + 4)  as *const u32;
             // SAFETY: `flags_p` is inside the sub-entry and may be unaligned.
-            let flags = unsafe { ptr::read_unaligned(flags_p) };
+            let flags = kernel_rust::ptr::read_unaligned(flags_p);
             Some((id, flags))
         } else if sub_type == MADT_TYPE_LOCAL_X2APIC && sub_len >= MADT_LOCAL_X2APIC_LEN {
             // SAFETY: `sub_len >= MADT_LOCAL_X2APIC_LEN` (16), so the id and flags words lie
             // inside this sub-entry.
-            let id_p = unsafe { base.add(off + 4) } as *const u32;
+            let id_p =  kernel_rust::ptr::add(base, off + 4)  as *const u32;
             // SAFETY: `id_p` is inside the sub-entry and may be unaligned.
-            let id = unsafe { ptr::read_unaligned(id_p) };
+            let id = kernel_rust::ptr::read_unaligned(id_p);
             // SAFETY: `off + 8` is likewise inside the 16-byte sub-entry.
-            let flags_p = unsafe { base.add(off + 8) } as *const u32;
+            let flags_p =  kernel_rust::ptr::add(base, off + 8)  as *const u32;
             // SAFETY: `flags_p` is inside the sub-entry and may be unaligned.
-            let flags = unsafe { ptr::read_unaligned(flags_p) };
+            let flags = kernel_rust::ptr::read_unaligned(flags_p);
             Some((id, flags))
         } else {
             None
@@ -212,12 +209,12 @@ unsafe fn enumerate_madt_workers(st: &mut EnergyState, bsp_lapic: u32) {
             continue;
         }
         /* xAPIC addresses 8-bit ids only, so a processor that is described
-         * solely by a >255 x2APIC entry cannot be woken in that mode. */
+        * solely by a >255 x2APIC entry cannot be woken in that mode. */
         if !x2apic && apic_id > 0xFF {
             continue;
         }
         /* The two entry types carry the same id for ids < 256 — count the
-         * processor once. */
+        * processor once. */
         let slot = st.present_count as usize;
         if st.cores[..slot].iter().any(|c| c.lapic_id == apic_id) {
             continue;
@@ -250,7 +247,7 @@ pub fn energy_init() -> i32 {
 
         // SAFETY: `apic_lapic_id` is a leaf C helper that reads this CPU's LAPIC ID; it takes no
         // pointers and returns a plain value.
-        let bsp_lapic =  ffi::apic_lapic_id() ;
+        let bsp_lapic =  ffi::apic_lapic_id();
 
         let master = &mut st.cores[MASTER_CPU];
         master.lapic_id = bsp_lapic;
@@ -265,7 +262,7 @@ pub fn energy_init() -> i32 {
             // SAFETY: `st` was just reset above and is still exclusively borrowed here;
             // `enumerate_madt_workers` documents that it only walks the MADT with explicit
             // length/sub-entry bounds checks before each read.
-            unsafe { enumerate_madt_workers(st, bsp_lapic) };
+            enumerate_madt_workers(st, bsp_lapic);
         }
 
         st.initialized = true;

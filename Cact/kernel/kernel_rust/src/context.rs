@@ -51,3 +51,14 @@ pub fn sys_sigreturn_num() -> u32 {
     // forming a reference.
     unsafe { core::ptr::addr_of!(sys::sys_sigreturn_num).read() }
 }
+
+/// The linked-in AP trampoline blob (`build/trampoline.bin`), the code an AP
+/// runs out of the identity-mapped low page at bring-up.
+pub fn trampoline_bin() -> &'static [u8] {
+    let start = core::ptr::addr_of!(sys::TRAMPOLINE_BIN_START);
+    let end = core::ptr::addr_of!(sys::TRAMPOLINE_BIN_END);
+    let len = (end as usize) - (start as usize);
+    // SAFETY: the two linker-provided symbols bracket one linked-in blob, so
+    // `[start, start + len)` is a live, readable byte range of kernel lifetime.
+    unsafe { core::slice::from_raw_parts(start, len) }
+}

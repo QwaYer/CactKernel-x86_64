@@ -10,7 +10,7 @@ use crate::ffi::{self, ContextFrame, MmapTable, PAGE_PRESENT, PAGE_RW, PAGE_SIZE
 use crate::mlfq;
 use crate::sync::{irq_spinlock_acquire, irq_spinlock_release};
 use crate::task::{
-    kstack_alloc, kstack_free, current_task, find_task_by_pid, next_pid, proc_shared_alloc,
+    kstack_alloc, kstack_free, current_task, find_task_by_pid, proc_shared_alloc,
     proc_shared_unref_locked, task_list_add, task_list_head,
     task_list_remove, task_setup_sigreturn, ustack_phys_by_idx, ProcMeta, TaskStruct,
     TaskState, KERNEL_STACK_SIZE, MAX_FD, SCHEDULER_LOCK,
@@ -23,7 +23,7 @@ use crate::task::{
 /// and the caller must not already hold `SCHEDULER_LOCK`.
 pub fn task_fork(regs: *mut ContextFrame) -> *mut TaskStruct {
     // SAFETY: `regs` points to the live interrupt frame (see # Safety); it is only read below.
-    let regs = unsafe { &*regs };
+    let regs =  kernel_rust::ptr::as_ref(regs);
 
     // `SCHEDULER_LOCK` is the scheduler's global spinlock; the caller must not already
     // hold it (see # Safety).
@@ -37,7 +37,7 @@ pub fn task_fork(regs: *mut ContextFrame) -> *mut TaskStruct {
     }
     // SAFETY: `parent_raw` is the live forking task (non-null checked above); it is only read
     // below, so a shared reborrow is sound.
-    let parent = unsafe { &*parent_raw };
+    let parent =  kernel_rust::ptr::as_ref(parent_raw);
 
     let child_pd = vmm_create_address_space();
     if child_pd.is_null() {
@@ -67,7 +67,7 @@ pub fn task_fork(regs: *mut ContextFrame) -> *mut TaskStruct {
     }
 
     // SAFETY: `kstack_alloc` has no preconditions and hands back a live stack or null.
-    let kstack = unsafe { kstack_alloc() };
+    let kstack =  kstack_alloc();
     if kstack.is_null() {
         // `child_p_raw` is a live allocation owned here.
         cact_mm::kfree((child_p_raw as *mut c_void) as *mut u8);
@@ -87,10 +87,10 @@ pub fn task_fork(regs: *mut ContextFrame) -> *mut TaskStruct {
         if page.is_null() {
             for page in &ustack_pages[..i] {
                 // each entry is a page allocated by `kalloc` above.
-                cact_mm::free_page((*page) as *mut u8);
+                cact_mm::free_page((*kernel_rust::ptr::as_ref(page)) as *mut u8);
             }
             // SAFETY: `kstack` is a live kernel stack owned here.
-            unsafe { kstack_free(kstack as *mut c_void) };
+            kstack_free(kstack as *mut c_void);
             // `child_p_raw` is a live allocation owned here.
             cact_mm::kfree((child_p_raw as *mut c_void) as *mut u8);
             // `child_raw` is a live allocation owned here.
@@ -106,39 +106,39 @@ pub fn task_fork(regs: *mut ContextFrame) -> *mut TaskStruct {
 
     // SAFETY: `child_raw` is a live `TaskStruct` owned here and `parent` is the live parent;
     // the copy stays inside both allocations.
-    
+
         ffi::memory_copy(
             child_raw as *mut c_void,
             parent as *const TaskStruct as *const c_void,
             core::mem::size_of::<TaskStruct>(),
         )
-    ;
+;
 
     let parent_p = parent.proc;
     // SAFETY: `parent_p` is the live parent's `ProcMeta`; it is only read throughout this
     // function.
-    let parent_p_ref = unsafe { &*parent_p };
+    let parent_p_ref =  kernel_rust::ptr::as_ref(parent_p);
     // SAFETY: `child_p_raw` is a live `ProcMeta` owned here and `parent_p` is the live parent's
     // `ProcMeta`; the copy stays inside both allocations.
-    
+
         ffi::memory_copy(
             child_p_raw as *mut c_void,
             parent_p as *const c_void,
             core::mem::size_of::<ProcMeta>(),
         )
-    ;
+;
 
     // SAFETY: `child_raw` is a fresh, exclusively owned `TaskStruct`, zeroed just above by the
     // parent copy.
-    let child = unsafe { &mut *child_raw };
+    let child =  kernel_rust::ptr::as_mut(child_raw);
     // SAFETY: `child_p_raw` is a fresh, exclusively owned `ProcMeta`, zeroed just above.
-    let child_p = unsafe { &mut *child_p_raw };
+    let child_p =  kernel_rust::ptr::as_mut(child_p_raw);
 
     // SAFETY: `next_pid` is a scheduler-owned global, read under `SCHEDULER_LOCK`.
-    let pid = unsafe { next_pid };
+    let pid = kernel_rust::sync::next_pid();
     child.pid = pid;
     // SAFETY: `next_pid` is a scheduler-owned global, incremented under `SCHEDULER_LOCK`.
-    unsafe { next_pid = pid + 1 };
+    kernel_rust::sync::set_next_pid(pid + 1);
     child.state          = TaskState::Ready;
     child.page_directory = child_pd;
     child.proc           = child_p_raw;
@@ -164,14 +164,14 @@ pub fn task_fork(regs: *mut ContextFrame) -> *mut TaskStruct {
     // it inherits the parent's brk bounds.  The address space is freshly
     // forked, so the tracker's page_dir names it.
     // SAFETY: `child_pd` is the address space just created (non-null checked above).
-    let child_shared =  proc_shared_alloc(child_pd) ;
+    let child_shared =  proc_shared_alloc(child_pd);
     if child_shared.is_null() {
         for page in ustack_pages {
             // each entry is a page allocated by `kalloc` above.
             cact_mm::free_page((page) as *mut u8);
         }
         // SAFETY: `kstack` is a live kernel stack owned here.
-        unsafe { kstack_free(kstack as *mut c_void) };
+        kstack_free(kstack as *mut c_void);
         // `child_p` is a live allocation owned here.
         cact_mm::kfree((child_p as *mut ProcMeta as *mut c_void) as *mut u8);
         // `child` is a live allocation owned here.
@@ -190,13 +190,13 @@ pub fn task_fork(regs: *mut ContextFrame) -> *mut TaskStruct {
     let parent_shared = parent_p_ref.shared;
     if !parent_shared.is_null() {
         // SAFETY: `parent_shared` is the live parent group state (non-null checked here).
-        let p_start = unsafe { (*parent_shared).brk_start };
+        let p_start =  kernel_rust::ptr::as_ref(parent_shared).brk_start;
         // SAFETY: `parent_shared` is live.
-        let p_cur = unsafe { (*parent_shared).brk_current };
+        let p_cur =  kernel_rust::ptr::as_ref(parent_shared).brk_current;
         // SAFETY: `child_shared` is the child's live group state allocated above.
-        unsafe { (*child_shared).brk_start = p_start };
+        kernel_rust::ptr::as_mut(child_shared).brk_start = p_start;
         // SAFETY: `child_shared` is live.
-        unsafe { (*child_shared).brk_current = p_cur };
+        kernel_rust::ptr::as_mut(child_shared).brk_current = p_cur;
     }
 
     let child_fds = cact_mm::kmalloc(core::mem::size_of::<ffi::TaskFdTable>()) as *mut ffi::TaskFdTable;
@@ -206,7 +206,7 @@ pub fn task_fork(regs: *mut ContextFrame) -> *mut TaskStruct {
             cact_mm::free_page((page) as *mut u8);
         }
         // SAFETY: `kstack` is a live kernel stack owned here.
-        unsafe { kstack_free(kstack as *mut c_void) };
+        kstack_free(kstack as *mut c_void);
         // `child_p` is a live allocation owned here.
         cact_mm::kfree((child_p as *mut ProcMeta as *mut c_void) as *mut u8);
         // `child` is a live allocation owned here.
@@ -219,20 +219,20 @@ pub fn task_fork(regs: *mut ContextFrame) -> *mut TaskStruct {
     }
     let parent_fds = parent_p_ref.fds;
     // SAFETY: `child_fds` and `parent_fds` are live `TaskFdTable`s, so the copy stays inside both.
-    
+
         ffi::memory_copy(
             child_fds as *mut c_void,
             parent_fds as *const c_void,
             core::mem::size_of::<ffi::TaskFdTable>(),
         )
-    ;
+;
 
     for i in 0..MAX_FD {
         // SAFETY: `child_fds` is a live `TaskFdTable` and `i < MAX_FD`.
-        let ft = unsafe { (*child_fds).fd_table[i] };
+        let ft =  kernel_rust::ptr::as_ref(child_fds).fd_table[i];
         if !ft.is_null() {
             // SAFETY: `ft` is a live file object (a non-null entry of the copied table).
-             ffi::file_ref(ft as *mut c_void) ;
+            ffi::file_ref(ft as *mut c_void);
         }
     }
 
@@ -248,7 +248,7 @@ pub fn task_fork(regs: *mut ContextFrame) -> *mut TaskStruct {
             cact_mm::free_page((page) as *mut u8);
         }
         // SAFETY: `kstack` is a live kernel stack owned here.
-        unsafe { kstack_free(kstack as *mut c_void) };
+        kstack_free(kstack as *mut c_void);
         // `child_p` is a live allocation owned here.
         cact_mm::kfree((child_p as *mut ProcMeta as *mut c_void) as *mut u8);
         // `child` is a live allocation owned here.
@@ -293,13 +293,13 @@ pub fn task_fork(regs: *mut ContextFrame) -> *mut TaskStruct {
         cact_mm::vmm_map(child_pd, vaddr, cphys, (PAGE_USER | PAGE_RW | PAGE_PRESENT) as i32);
         // SAFETY: the child's and parent's stack pages are live and distinct, so the copy stays
         // inside both.
-        
+
             ffi::memory_copy(
                 ustack_phys_by_idx(child_p, i),
                 ustack_phys_by_idx(parent_p_ref, i) as *const c_void,
                 PAGE_SIZE as usize,
             )
-        ;
+    ;
     }
 
     // No `open_vfs` here: the child inherits the parent's *file descriptions*
@@ -327,9 +327,9 @@ pub fn task_fork(regs: *mut ContextFrame) -> *mut TaskStruct {
     const TOTAL_WORDS:  usize = SWITCH_WORDS + 1 + FRAME_WORDS;
     // SAFETY: `kstack` is a live `KERNEL_STACK_SIZE`-byte kernel stack, so the top `TOTAL_WORDS`
     // words lie inside it.
-    let frame = unsafe {
-        core::slice::from_raw_parts_mut((stack_top - TOTAL_WORDS * 8) as *mut u64, TOTAL_WORDS)
-    };
+    let frame =
+        kernel_rust::ptr::slice_mut((stack_top - TOTAL_WORDS * 8) as *mut u64, TOTAL_WORDS)
+;
 
     // `switch_to` restores these six from the frame before returning, and the
     // context frame below re-supplies them; keeping them equal is what makes the
@@ -355,12 +355,12 @@ pub fn task_fork(regs: *mut ContextFrame) -> *mut TaskStruct {
     child.esp = (stack_top - TOTAL_WORDS * 8) as u64;
 
     // SAFETY: `child` is a live task; installing its sigreturn trampoline is part of fork.
-     task_setup_sigreturn(child as *mut TaskStruct) ;
+    task_setup_sigreturn(child as *mut TaskStruct);
 
     // SAFETY: `child` is live and exclusively owned here.
-    unsafe { task_list_add(child as *mut TaskStruct) };
+    task_list_add(child as *mut TaskStruct);
     // SAFETY: `child` is live and `SCHEDULER_LOCK` is held.
-    unsafe { mlfq::mlfq_enqueue_locked(child as *mut TaskStruct, child.priority) };
+    mlfq::mlfq_enqueue_locked(child as *mut TaskStruct, child.priority);
 
     // the lock was acquired above.
     irq_spinlock_release(&raw mut SCHEDULER_LOCK);
@@ -377,42 +377,42 @@ pub fn sched_task_exit(exit_code: i32) {
         return;
     }
     // SAFETY: `t` is the live current task (non-null checked above).
-    let p = unsafe { (*t).proc };
+    let p =  kernel_rust::ptr::as_ref(t).proc;
 
     // SAFETY: `t` is the live current task and this is its own exit path.
-    unsafe { release_fds_on_death(t) };
+    release_fds_on_death(t);
 
     // If this is a thread, publish its exit to any joiner: clear the join word
     // and wake its futex.  Done before taking the scheduler lock (the wake
     // takes it internally) and while we still own our address space.
     // SAFETY: `t` is the live current task and this is its own exit path.
-    unsafe { crate::task::clear_child_tid_on_exit(t) };
+    crate::task::clear_child_tid_on_exit(t);
 
     // `SCHEDULER_LOCK` is the scheduler's global spinlock; this runs with it free.
     irq_spinlock_acquire(&raw mut SCHEDULER_LOCK);
 
     // SAFETY: `p` is the live current task's `ProcMeta`.
-    unsafe { (*p).exit_code = exit_code };
+    kernel_rust::ptr::as_mut(p).exit_code = exit_code;
     // SAFETY: `t` is the live current task.
-    unsafe { (*t).state = TaskState::Zombie };
+    kernel_rust::ptr::as_mut(t).state = TaskState::Zombie;
 
     // SAFETY: `t` is live.
-    let my_pid = unsafe { (*t).pid };
+    let my_pid =  kernel_rust::ptr::as_ref(t).pid;
     // SAFETY: the task list is read under `SCHEDULER_LOCK`.
     let mut child = task_list_head();
     while !child.is_null() {
         // SAFETY: `child` is a live task on the list.
-        let next_child = unsafe { (*child).next };
+        let next_child =  kernel_rust::ptr::as_ref(child).next;
         // SAFETY: `child` is live, so its `proc` field is in bounds.
-        let child_proc = unsafe { (*child).proc };
+        let child_proc =  kernel_rust::ptr::as_ref(child).proc;
         // A kernel task has no `ProcMeta` — the per-CPU idle tasks in
         // particular — and so no parent to be reparented from.  Skip it.
         if !child_proc.is_null() {
             // SAFETY: `child_proc` is that task's live `ProcMeta`.
-            let child_parent = unsafe { (*child_proc).parent_pid };
+            let child_parent =  kernel_rust::ptr::as_ref(child_proc).parent_pid;
             if child_parent == my_pid {
                 // SAFETY: `child_proc` is live.
-                unsafe { (*child_proc).parent_pid = 0 };
+                kernel_rust::ptr::as_mut(child_proc).parent_pid = 0;
             }
         }
         child = next_child;
@@ -422,7 +422,7 @@ pub fn sched_task_exit(exit_code: i32) {
     irq_spinlock_release(&raw mut SCHEDULER_LOCK);
 
     // SAFETY: `schedule` is the scheduler's core switch routine; this task never runs again.
-     crate::mlfq::schedule() ;
+    crate::mlfq::schedule();
 }
 
 /// # Safety
@@ -441,7 +441,7 @@ pub fn sched_waitpid(target_pid: i32, status: *mut i32, options: i32) -> i32 {
         return -1;
     }
     // SAFETY: `cur` is the live current task (non-null checked above).
-    let cur_pid = unsafe { (*cur).pid };
+    let cur_pid =  kernel_rust::ptr::as_ref(cur).pid;
 
     'wait: loop {
         // `SCHEDULER_LOCK` is the scheduler's global spinlock; it is released on every
@@ -454,24 +454,24 @@ pub fn sched_waitpid(target_pid: i32, status: *mut i32, options: i32) -> i32 {
 
         while !t.is_null() {
             // SAFETY: `t` is a live task on the list.
-            let t_proc = unsafe { (*t).proc };
+            let t_proc =  kernel_rust::ptr::as_ref(t).proc;
             // A kernel task has no `ProcMeta` (the per-CPU idle tasks); it has no
             // parent and is never a child to be waited for.  Skip it.
             if t_proc.is_null() {
                 // SAFETY: `t` is live.
-                t = unsafe { (*t).next };
+                t =  kernel_rust::ptr::as_ref(t).next;
                 continue;
             }
             // SAFETY: `t_proc` is that task's live `ProcMeta`.
-            let t_parent = unsafe { (*t_proc).parent_pid };
+            let t_parent =  kernel_rust::ptr::as_ref(t_proc).parent_pid;
             // SAFETY: `t` is live.
-            let t_pid = unsafe { (*t).pid };
+            let t_pid =  kernel_rust::ptr::as_ref(t).pid;
             // SAFETY: `t` is live.
-            let t_state = unsafe { (*t).state };
+            let t_state =  kernel_rust::ptr::as_ref(t).state;
             if t_parent == cur_pid && (target_pid <= 0 || t_pid == target_pid as u32) {
                 if matches!(t_state, TaskState::Zombie) {
                     // SAFETY: `t` is live.
-                    let child_off_cpu = unsafe { (*t).reap_off_cpu };
+                    let child_off_cpu =  kernel_rust::ptr::as_ref(t).reap_off_cpu;
                     if child_off_cpu == 0 {
                         // The child has exited but has not committed its switch
                         // away (`sched_park_prev`) yet, so some CPU is still
@@ -486,28 +486,28 @@ pub fn sched_waitpid(target_pid: i32, status: *mut i32, options: i32) -> i32 {
                         }
                         // SAFETY: `schedule` is the scheduler's core switch routine, called with
                         // the lock free.
-                         crate::mlfq::schedule() ;
+                        crate::mlfq::schedule();
                         continue 'wait;
                     }
                     let child_pid  = t_pid;
                     // SAFETY: `t_proc` is live.
-                    let child_exit = unsafe { (*t_proc).exit_code };
+                    let child_exit =  kernel_rust::ptr::as_ref(t_proc).exit_code;
                     // SAFETY: `t_proc` is live, so its `shared` is either null or a live group
                     // state; unreffing under the held `SCHEDULER_LOCK` decides who frees it.
-                    let child_shared = unsafe { (*t_proc).shared };
+                    let child_shared =  kernel_rust::ptr::as_ref(t_proc).shared;
                     // SAFETY: `t` is live and the lock is held.
-                    unsafe { task_list_remove(t) };
+                    task_list_remove(t);
                     // A dying task must leave no link behind in a blocking
                     // structure: the timer wheel would otherwise keep a pointer
                     // into a freed — and then reused — `TaskStruct`, whose
                     // `proc`/`wait_next` the next `timer_wheel_tick` would walk.
                     // SAFETY: `t` is live and `SCHEDULER_LOCK` is held.
-                    unsafe { crate::timer_wheel::timer_wheel_remove(t) };
+                    crate::timer_wheel::timer_wheel_remove(t);
                     // SAFETY: `t` is live and the lock is held; unlinks the blocked queue too.
                     let _ = crate::mlfq::mlfq_remove_from_sleep(t);
                     // SAFETY: `child_shared` is null or the live group state of `t`; the lock is
                     // held, serializing this against other reaps.
-                    let last = unsafe { proc_shared_unref_locked(child_shared) };
+                    let last =  proc_shared_unref_locked(child_shared);
                     let to_free = t;
                     // the lock was acquired above.
                     irq_spinlock_release(&raw mut SCHEDULER_LOCK);
@@ -519,7 +519,7 @@ pub fn sched_waitpid(target_pid: i32, status: *mut i32, options: i32) -> i32 {
                         // A raw code here would alias WIFSTOPPED for exit(127).
                         // SAFETY: `status` is non-null (checked here) and writable (caller
                         // contract).
-                        unsafe { *status = (child_exit & 0xff) << 8 };
+                        *kernel_rust::ptr::as_mut(status) = (child_exit & 0xff) << 8;
                     }
                     return child_pid as i32;
                 }
@@ -532,14 +532,14 @@ pub fn sched_waitpid(target_pid: i32, status: *mut i32, options: i32) -> i32 {
                         // WIFSTOPPED: low byte 0x7f, stopping signal in bits 8-15.
                         // SAFETY: `status` is non-null (checked here) and writable (caller
                         // contract).
-                        unsafe { *status = (SIGSTOP_INDEX << 8) | 0x7f };
+                        *kernel_rust::ptr::as_mut(status) = (SIGSTOP_INDEX << 8) | 0x7f;
                     }
                     return stopped_pid as i32;
                 }
                 found_child = true;
             }
             // SAFETY: `t` is live.
-            t = unsafe { (*t).next };
+            t =  kernel_rust::ptr::as_ref(t).next;
         }
 
         if !found_child {
@@ -558,15 +558,15 @@ pub fn sched_waitpid(target_pid: i32, status: *mut i32, options: i32) -> i32 {
         // do not overwrite that with Waiting (it would park us and resurrect us
         // instead of letting the parent reap us).
         // SAFETY: `cur` is the live current task.
-        let cur_state = unsafe { (*cur).state };
+        let cur_state =  kernel_rust::ptr::as_ref(cur).state;
         if !matches!(cur_state, TaskState::Zombie) {
             // SAFETY: `cur` is the live current task.
-            unsafe { (*cur).state = TaskState::Waiting };
+            kernel_rust::ptr::as_mut(cur).state = TaskState::Waiting;
         }
         // the lock was acquired above.
         irq_spinlock_release(&raw mut SCHEDULER_LOCK);
         // SAFETY: `schedule` is the scheduler's core switch routine, called with the lock free.
-         crate::mlfq::schedule() ;
+        crate::mlfq::schedule();
     }
 }
 
@@ -585,16 +585,16 @@ pub fn sched_waitpid(target_pid: i32, status: *mut i32, options: i32) -> i32 {
 ///
 /// `t` must be the live current task on its way out, and must not be `Zombie`
 /// yet: a reap during the release would free the stack underneath it.
-pub unsafe fn release_fds_on_death(t: *mut TaskStruct) {
+pub fn release_fds_on_death(t: *mut TaskStruct) {
     // `SCHEDULER_LOCK` is the scheduler's global spinlock; this runs with it free.
     irq_spinlock_acquire(&raw mut SCHEDULER_LOCK);
     // SAFETY: `t` is the live current task; the lock is held.
-    let last = unsafe { last_live_member(t) };
+    let last =  last_live_member(t);
     // the lock was acquired above.
     irq_spinlock_release(&raw mut SCHEDULER_LOCK);
     if last {
         // SAFETY: `t` is the live current task and owns its fd table.
-        unsafe { close_all_fds(t) };
+        close_all_fds(t);
     }
 }
 
@@ -605,31 +605,31 @@ pub unsafe fn release_fds_on_death(t: *mut TaskStruct) {
 /// # Safety
 ///
 /// `t` must be the live current task; must be called with `SCHEDULER_LOCK` held.
-unsafe fn last_live_member(t: *mut TaskStruct) -> bool {
+fn last_live_member(t: *mut TaskStruct) -> bool {
     // SAFETY: `t` is the live current task (see # Safety), so `proc` is in bounds.
-    let p = unsafe { (*t).proc };
-    if p.is_null() || unsafe { (*p).fds }.is_null() {
+    let p =  kernel_rust::ptr::as_ref(t).proc;
+    if p.is_null() ||  kernel_rust::ptr::as_ref(p).fds .is_null() {
         return false;
     }
     // SAFETY: `p` is that task's live `ProcMeta`.
-    let tgid = unsafe { (*p).tgid };
+    let tgid =  kernel_rust::ptr::as_ref(p).tgid;
     // SAFETY: `t` is live.
-    let my_pid = unsafe { (*t).pid };
+    let my_pid =  kernel_rust::ptr::as_ref(t).pid;
 
     // SAFETY: `task_list_head` is a scheduler-owned global, read under `SCHEDULER_LOCK`.
     let mut cur = task_list_head();
     while !cur.is_null() {
         // SAFETY: `cur` is a live task on the list.
-        let next = unsafe { (*cur).next };
+        let next =  kernel_rust::ptr::as_ref(cur).next;
         // SAFETY: `cur` is live, so its `proc` field is in bounds.
-        let cp = unsafe { (*cur).proc };
+        let cp =  kernel_rust::ptr::as_ref(cur).proc;
         if !cp.is_null() {
             // SAFETY: `cp` is that task's live `ProcMeta`.
-            let c_tgid = unsafe { (*cp).tgid };
+            let c_tgid =  kernel_rust::ptr::as_ref(cp).tgid;
             // SAFETY: `cur` is live.
-            let c_pid = unsafe { (*cur).pid };
+            let c_pid =  kernel_rust::ptr::as_ref(cur).pid;
             // SAFETY: `cur` is live.
-            let c_state = unsafe { (*cur).state };
+            let c_state =  kernel_rust::ptr::as_ref(cur).state;
             if c_pid != my_pid && c_tgid == tgid && !matches!(c_state, TaskState::Zombie) {
                 return false;
             }
@@ -647,27 +647,27 @@ unsafe fn last_live_member(t: *mut TaskStruct) -> bool {
 ///
 /// `t` must be the live current task and must own its fd table (the last live
 /// member of its thread group).
-unsafe fn close_all_fds(t: *mut TaskStruct) {
+fn close_all_fds(t: *mut TaskStruct) {
     // SAFETY: `t` is the live current task (see # Safety).
-    let p = unsafe { (*t).proc };
+    let p =  kernel_rust::ptr::as_ref(t).proc;
     if p.is_null() {
         return;
     }
     // SAFETY: `p` is that task's live `ProcMeta`.
-    let fds = unsafe { (*p).fds };
+    let fds =  kernel_rust::ptr::as_ref(p).fds;
     if fds.is_null() {
         return;
     }
     for i in 0..MAX_FD {
         // SAFETY: `fds` is the live fd table and `i < MAX_FD`.
-        let ft = unsafe { (*fds).fd_table[i] };
+        let ft =  kernel_rust::ptr::as_ref(fds).fd_table[i];
         if !ft.is_null() {
             // Clear the slot first: the unref below runs VFS code that must not
             // be able to observe this task still holding the descriptor.
             // SAFETY: `fds` is the live fd table and `i < MAX_FD`.
-            unsafe { (*fds).fd_table[i] = ptr::null_mut() };
+            kernel_rust::ptr::as_mut(fds).fd_table[i] = ptr::null_mut();
             // SAFETY: `ft` is a live file object (a non-null slot of the table).
-             ffi::file_unref(ft as *mut c_void) ;
+            ffi::file_unref(ft as *mut c_void);
         }
     }
 }
@@ -683,22 +683,22 @@ fn reap_task_free(t: *mut TaskStruct, last: bool) {
     // SAFETY: `t` is non-null and, per `task_reap`/`sched_waitpid`, a task already unlinked from
     // the scheduler list while holding `SCHEDULER_LOCK`, so it is no longer reachable and this
     // exclusive teardown cannot race another CPU.
-    let proc_ptr = unsafe { (*t).proc };
+    let proc_ptr =  kernel_rust::ptr::as_ref(t).proc;
     if proc_ptr.is_null() {
         return;
     }
     // SAFETY: `proc_ptr` is that task's live `ProcMeta`, exclusively owned by this teardown.
-    let p = unsafe { &mut *proc_ptr };
+    let p =  kernel_rust::ptr::as_mut(proc_ptr);
     let shared = p.shared;
 
     if last {
         if !p.fds.is_null() {
             for j in 0..MAX_FD {
                 // SAFETY: `p.fds` is the live fd table and `j < MAX_FD`.
-                let ft = unsafe { (*p.fds).fd_table[j] };
+                let ft =  kernel_rust::ptr::as_ref(p.fds).fd_table[j];
                 if !ft.is_null() {
                     // SAFETY: `ft` is a live file object (a non-null slot of the table).
-                     ffi::file_unref(ft as *mut c_void) ;
+                    ffi::file_unref(ft as *mut c_void);
                 }
             }
             // `p.fds` is a live allocation owned by this dying thread group.
@@ -709,7 +709,7 @@ fn reap_task_free(t: *mut TaskStruct, last: bool) {
         if !p.mmap_table.is_null() {
             let mt = p.mmap_table;
             // SAFETY: `t` is live.
-            let pd = unsafe { (*t).page_directory };
+            let pd =  kernel_rust::ptr::as_ref(t).page_directory;
             if !pd.is_null() {
                 // SAFETY: `mt` is the task's live mmap table and `pd` its live page directory.
                 cact_mm::mmap_table_free(mt, pd);
@@ -720,14 +720,14 @@ fn reap_task_free(t: *mut TaskStruct, last: bool) {
         }
 
         // SAFETY: `t` is live.
-        let pid = unsafe { (*t).pid };
+        let pid =  kernel_rust::ptr::as_ref(t).pid;
         // SAFETY: `t` is live.
-        let page_directory = unsafe { (*t).page_directory };
+        let page_directory =  kernel_rust::ptr::as_ref(t).page_directory;
         cact_mm::shm_detach_all(pid, page_directory);
         if !shared.is_null() {
             // SAFETY: `shared` is this group's live state and this task released its last
             // reference, so freeing it here is the sole owner's job.
-            unsafe { crate::task::proc_shared_free(shared) };
+            crate::task::proc_shared_free(shared);
         } else {
             // SAFETY: the tracker is part of this dying task's `ProcMeta`, exclusively owned
             // here (kernel tasks have no shared group state).
@@ -735,7 +735,7 @@ fn reap_task_free(t: *mut TaskStruct, last: bool) {
         }
 
         // SAFETY: `t` is live.
-        unsafe { (*t).page_directory = ptr::null_mut() };
+        kernel_rust::ptr::as_mut(t).page_directory = ptr::null_mut();
     }
 
     // Per-thread cleanup always runs: the user stack of a non-last thread is
@@ -746,7 +746,7 @@ fn reap_task_free(t: *mut TaskStruct, last: bool) {
 
     if !p.stack_base.is_null() {
         // SAFETY: `p.stack_base` is the task's live kernel stack, owned here.
-        unsafe { kstack_free(p.stack_base) };
+        kstack_free(p.stack_base);
     }
 
     // `proc_ptr` is the dying task's live `ProcMeta`; `p` is no longer live here.
@@ -769,16 +769,16 @@ pub fn task_reap() {
     let mut cur = task_list_head();
     while !cur.is_null() && count < 64 {
         // SAFETY: `cur` is a live task on the list.
-        let next = unsafe { (*cur).next };
+        let next =  kernel_rust::ptr::as_ref(cur).next;
         // SAFETY: `cur` is live.
-        let cur_state = unsafe { (*cur).state };
+        let cur_state =  kernel_rust::ptr::as_ref(cur).state;
         if matches!(cur_state, TaskState::Zombie) {
             // SAFETY: `cur` is live, so its `proc` field is in bounds.
-            let cur_proc = unsafe { (*cur).proc };
+            let cur_proc =  kernel_rust::ptr::as_ref(cur).proc;
             // SAFETY: `cur_proc` is that task's live `ProcMeta`.
-            let parent_pid_val = unsafe { (*cur_proc).parent_pid };
+            let parent_pid_val =  kernel_rust::ptr::as_ref(cur_proc).parent_pid;
             // SAFETY: `cur` is live.
-            let off_cpu = unsafe { (*cur).reap_off_cpu };
+            let off_cpu =  kernel_rust::ptr::as_ref(cur).reap_off_cpu;
             // Only a task that has committed its switch away (`sched_park_prev`)
             // may be freed: a `Zombie` some CPU is still running must not have
             // its `ProcMeta` and kernel stack pulled out from under it.
@@ -786,21 +786,21 @@ pub fn task_reap() {
                 && (parent_pid_val == 0 || find_task_by_pid(parent_pid_val).is_null());
             if reapable {
                 // SAFETY: `cur` is live and the lock is held.
-                unsafe { task_list_remove(cur) };
+                task_list_remove(cur);
                 // A dying task must leave no link behind in a blocking
                 // structure: the timer wheel would otherwise keep a pointer into
                 // a freed — and then reused — `TaskStruct`, whose
                 // `proc`/`wait_next` the next `timer_wheel_tick` would walk.
                 // SAFETY: `cur` is live and `SCHEDULER_LOCK` is held.
-                unsafe { crate::timer_wheel::timer_wheel_remove(cur) };
+                crate::timer_wheel::timer_wheel_remove(cur);
                 // SAFETY: `cur` is live and the lock is held; unlinks the blocked queue too.
                 let _ = crate::mlfq::mlfq_remove_from_sleep(cur);
                 // SAFETY: `cur_proc` is live, so its `shared` is null or the live group state;
                 // unreffing under the held `SCHEDULER_LOCK` decides who frees it.
-                let cur_shared = unsafe { (*cur_proc).shared };
+                let cur_shared =  kernel_rust::ptr::as_ref(cur_proc).shared;
                 // SAFETY: `cur_shared` is null or the live group state of `cur`; the lock is
                 // held, serializing this against other reaps.
-                last_flags[count] = unsafe { proc_shared_unref_locked(cur_shared) };
+                last_flags[count] =  proc_shared_unref_locked(cur_shared);
                 to_reap[count] = cur;
                 count += 1;
             }

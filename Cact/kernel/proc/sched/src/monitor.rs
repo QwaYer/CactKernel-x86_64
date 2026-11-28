@@ -85,7 +85,7 @@ fn state() -> &'static mut MonitorState {
     // SAFETY: `MONITOR_STATE` is the governor's private global; every caller of `state()` holds
     // `MONITOR_LOCK` (see `query`, `sample_tick`, `energy_monitor_init`), so the reference is
     // exclusive for the duration of that critical section.
-    unsafe { &mut *MONITOR_STATE.get() }
+    kernel_rust::ptr::as_mut(MONITOR_STATE.get())
 }
 
 fn lock() {
@@ -154,7 +154,7 @@ pub(crate) fn sample_tick() -> u32 {
     // task currently running on this CPU.
     let cur = current_task();
     // SAFETY: `cur` is that live task pointer, so reading its `pid` field is in bounds.
-    let pid = unsafe { (*cur).pid };
+    let pid =  kernel_rust::ptr::as_ref(cur).pid;
     let busy = pid != 0;
     let cpu = crate::percpu::this_cpu() as u32;
     let instant = if busy { PERMILLE } else { 0 };

@@ -13,8 +13,7 @@
 //! `ld -r -b binary`; only its info block (cr3/stack/entry) is patched here.
 
 use core::cell::SyncUnsafeCell;
-use core::ptr;
-use core::sync::atomic::{AtomicU32, AtomicU64, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 
 use crate::energy;
 use crate::cstate;
@@ -158,7 +157,7 @@ impl SmpCpu {
 
 static CPU_TABLE: SyncUnsafeCell<[SmpCpu; MAX_CPUS]> =
     SyncUnsafeCell::new([const { SmpCpu::empty() }; MAX_CPUS]);
-static mut SMP_READY: bool = false;
+static SMP_READY: AtomicBool = AtomicBool::new(false);
 
 
 /// Read a worker's raw online flag (no energy locks).
@@ -169,23 +168,16 @@ pub fn smp_cpu_online(cpu: u32) -> i32 {
     let p = cpu_ptr(cpu as usize);
     // SAFETY: `cpu` was bounds-checked against `MAX_CPUS` above, so `cpu_ptr` returns a pointer
     // inside the `CPU_TABLE` array and the `online` field read is in bounds.
-    unsafe { (*p).online as i32 }
+    kernel_rust::ptr::as_ref(p).online as i32
 }
 
 
-unsafe extern "C" {
-    #[link_name = "_binary_build_trampoline_bin_start"]
-    static TRAMPOLINE_BIN_START: u8;
-    #[link_name = "_binary_build_trampoline_bin_end"]
-    static TRAMPOLINE_BIN_END: u8;
-    fn ktime_busy_wait_us(us: u64);
-}
 
 fn cpu_ptr(cpu: usize) -> *mut SmpCpu {
     let base = CPU_TABLE.get() as *mut SmpCpu;
     // SAFETY: `base` addresses the statically allocated `CPU_TABLE`; every caller bounds-checks
     // `cpu` against `MAX_CPUS`, so the offset stays inside that array.
-    unsafe { base.add(cpu) }
+    kernel_rust::ptr::add(base, cpu)
 }
 
 fn delay_ms(ms: u32) {
@@ -193,26 +185,18 @@ fn delay_ms(ms: u32) {
     // count is wildly inaccurate under a hypervisor, which intercepts PAUSE: a
     // 10 ms delay could stretch to hundreds of milliseconds and make bring-up
     // look hung.
-    // SAFETY: `ktime_busy_wait_us` is a value-only busy wait.
-    unsafe { ktime_busy_wait_us(ms as u64 * 1000) };
+    kernel_rust::net::ktime_busy_wait_us(ms as u64 * 1000);
 }
 
 fn read_cr3() -> u64 {
-    let cr3: u64;
-    // SAFETY: `mov ..., cr3` only copies the current page-directory base into an output register;
-    // `nomem`/`nostack` declare that it reads and writes no memory.  The 64-bit register is the
-    // only form long mode encodes.
-    unsafe {
-        core::arch::asm!("mov {0}, cr3", out(reg) cr3, options(nomem, nostack));
-    }
-    cr3
+    kernel_rust::cpu::read_cr3()
 }
 
 fn stack_top(cpu: usize) -> u64 {
     let p = cpu_ptr(cpu);
     // SAFETY: `p` points at a `CPU_TABLE` entry for a bounds-checked `cpu`, so `idle_stack` is a
     // live in-bounds array and taking its address is valid.
-    let base = unsafe { (&raw mut (*p).idle_stack) as usize };
+    let base =  (&raw mut kernel_rust::ptr::as_mut(p).idle_stack) as usize;
     // Round *down* so the whole stack stays inside `idle_stack`.  Rounding the
     // top *up* used to start the stack a few bytes past the array, on top of the
     // fields that follow it (`lapic_id`, `online`) — the fix for that is here,
@@ -234,7 +218,7 @@ fn ap_entry_stack(cpu: usize) -> u64 {
 fn write_volatile<T: Copy>(addr: *mut T, val: T) {
     // SAFETY: the caller guarantees `addr` points to a valid, aligned, live `T`; a volatile store
     // performs exactly that write and nothing else.
-    unsafe { addr.write_volatile(val) };
+    kernel_rust::ptr::write_volatile(addr, val);
 }
 
 // ---------------------------------------------------------------------------
@@ -268,11 +252,11 @@ fn set_tss_descriptor(slot: &mut GdtEntry, base: u64, limit: u32) {
     let hi: u64 = base >> 32;
     // SAFETY: `slot` is the first of the two consecutive 8-byte slots reserved
     // for a per-CPU 64-bit TSS descriptor, inside the `gdt` array.
-    unsafe {
+
         let p = slot as *mut GdtEntry as *mut u64;
-        p.write_volatile(lo);
-        p.add(1).write_volatile(hi);
-    }
+        kernel_rust::ptr::write_volatile(p, lo);
+        kernel_rust::ptr::write_volatile(kernel_rust::ptr::add(p, 1), hi);
+
 }
 
 /// (Re)write `cpu`'s TSS descriptor in its per-CPU GDT.
@@ -298,7 +282,7 @@ fn build_cpu_env(cpu: usize, lapic_id: u32) {
     // SAFETY: `p` points at the `CPU_TABLE` entry for `cpu` (bounds-checked by the caller), so
     // reborrowing it exclusively here, during single-threaded BSP bring-up before the AP starts,
     // is sound.
-    let p = unsafe { &mut *p };
+    let p =  kernel_rust::ptr::as_mut(p);
 
     // Reset descriptors (all-zero except the ones we set).
     for slot in p.gdt[..count].iter_mut() {
@@ -343,7 +327,7 @@ fn read_info(off: usize) -> u32 {
     // SAFETY: the trampoline binary was copied to the identity-mapped `TRAMP_ADDR` page, and
     // `off` is one of the fixed `INFO_*` offsets inside that page, so the volatile word read is
     // in bounds.
-    unsafe { ((TRAMP_ADDR as usize + off) as *const u32).read_volatile() }
+    kernel_rust::ptr::read_volatile((TRAMP_ADDR as usize + off) as *const u32)
 }
 
 
@@ -361,26 +345,20 @@ pub fn smp_ap_entry() -> ! {
     // may safely re-stamp 0x8000 for the next worker.
     write_volatile((TRAMP_ADDR as usize + INFO_ACK) as *mut u32, AP_STAGE_TRAMP_READ);
     if cpu >= MAX_CPUS {
-        loop {
-            // SAFETY: an out-of-range CPU id means the trampoline was fed bad info; `cli; hlt`
-            // touches no memory and parks this AP forever, which is all that is left to do.
-            unsafe {
-                core::arch::asm!("cli; hlt", options(nomem, nostack));
-            }
-        }
+        kernel_rust::cpu::park_forever();
     }
 
     let p = cpu_ptr(cpu);
     let sel = ((TSS_SLOT + TSS_SLOTS * cpu) << 3) as u16;
     // SAFETY: the AP runs on its own `idle_stack` and `cpu < MAX_CPUS` (checked above), so `p`
     // is this CPU's own live `CPU_TABLE` entry, exclusively reborrowed before it is brought up.
-    let p = unsafe { &mut *p };
+    let p =  kernel_rust::ptr::as_mut(p);
 
     // SAFETY: loading the per-CPU GDT just built for this CPU is the documented AP bring-up step.
-     ffi::gdt_flush((&raw const p.gp) as u64) ;
+    ffi::gdt_flush((&raw const p.gp) as u64);
     // SAFETY: `sel` is this CPU's TSS selector (`TSS_SLOT + TSS_SLOTS * cpu`) and that TSS is
     // initialised.
-    unsafe { core::arch::asm!("ltr {0:x}", in(reg) sel, options(nomem, nostack)) };
+    kernel_rust::cpu::load_task_register(sel);
     // Program this AP's per-CPU `%gs` base now that its GDT/TSS are live: from
     // here on `current_task`/`this_cpu()` resolve through `%gs`, and this AP can
     // already take a fault.  The index comes straight from the trampoline, so no
@@ -388,21 +366,21 @@ pub fn smp_ap_entry() -> ! {
     crate::percpu::percpu_gs_init(cpu as u32);
     // SAFETY: the shared kernel IDT is already built and loaded on the BSP; reloading it makes
     // this AP use it too.
-     ffi::idt_reload() ;
+    ffi::idt_reload();
 
     // Per-CPU CPU setup the BSP does once at boot.  These touch *per-core*
     // registers/MSRs, so every core must do them itself; skipping them is what
     // made `-smp 4` fault with #UD (SIGILL) the moment ring-3 code ran an SSE
     // instruction (CR4.OSFXSR was set only on the BSP).
     // SAFETY: each call programs only the calling CPU's own registers/MSRs.
-    let _ =  ffi::fpu_global_init() ;
+    let _ =  ffi::fpu_global_init();
     // SAFETY: as above, for the calling CPU's IA32_PAT MSR.
-     ffi::pat_init() ;
+    ffi::pat_init();
     // SAFETY: as above, for the calling CPU's fast-syscall MSRs.
-    let _ =  ffi::cpu_syscall_commit() ;
+    let _ =  ffi::cpu_syscall_commit();
 
     // SAFETY: brings this AP online in the APIC layer; its LAPIC is mapped and enabled.
-     ffi::apic_ap_online() ;
+    ffi::apic_ap_online();
 
     // Adopt this CPU's idle task as its running context.  `this_cpu()` resolves
     // correctly now that this AP's per-CPU TSS is loaded.
@@ -413,13 +391,13 @@ pub fn smp_ap_entry() -> ! {
 
     // Online in the energy governor and idle from the start.
     // SAFETY: reads this CPU's own LAPIC id; the LAPIC is mapped and enabled.
-    let lapic_id =  ffi::apic_lapic_id() ;
+    let lapic_id =  ffi::apic_lapic_id();
     let _ = energy::energy_core_online(cpu as u32, lapic_id);
     energy::energy_core_mark_idle(cpu as u32);
     write_volatile(&raw mut p.online, 1);
 
     // SAFETY: enables interrupts on this AP now that its GDT/TSS/IDT are installed.
-    unsafe { core::arch::asm!("sti", options(nomem, nostack)) };
+    kernel_rust::cpu::interrupts_enable();
 
     if WORKERS_RUN_TASKS {
         // Arm this core's own LAPIC timer at the BSP-calibrated rate so the
@@ -427,11 +405,11 @@ pub fn smp_ap_entry() -> ! {
         // in apic_init(), which runs before bring-up, so the rate is ready.)
         // SAFETY: `lapic_timer_ticks_per_ms` is a value-only getter; the LAPIC is
         // mapped and enabled on this CPU (apic_ap_online above).
-        let per_ms =  ffi::lapic_timer_ticks_per_ms() ;
+        let per_ms =  ffi::lapic_timer_ticks_per_ms();
         if per_ms != 0 {
             // SAFETY: `per_ms` is the calibrated rate and this programs the calling
             // CPU's own LAPIC timer.
-             ffi::lapic_timer_start_periodic(per_ms) ;
+            ffi::lapic_timer_start_periodic(per_ms);
         }
     }
 
@@ -443,7 +421,7 @@ pub fn smp_ap_entry() -> ! {
         if WORKERS_RUN_TASKS {
             // SAFETY: `schedule` is the scheduler switch routine; this CPU's
             // GDT/TSS/IDT and per-CPU scheduler state are installed.
-             crate::mlfq::schedule() ;
+            crate::mlfq::schedule();
         }
         let _ = cstate::energy_cstate_idle(cpu as u32);
     }
@@ -454,9 +432,9 @@ pub fn smp_ap_entry() -> ! {
 // ---------------------------------------------------------------------------
 
 fn stage_trampoline() -> i32 {
-    let start = (&raw const TRAMPOLINE_BIN_START) as usize;
-    let end = (&raw const TRAMPOLINE_BIN_END) as usize;
-    let len = end.wrapping_sub(start);
+    let bin = kernel_rust::context::trampoline_bin();
+    let start = bin.as_ptr() as usize;
+    let len = bin.len();
     if len == 0 || len > 0x1000 {
         return -1;
     }
@@ -465,9 +443,7 @@ fn stage_trampoline() -> i32 {
     // SAFETY: `TRAMPOLINE_BIN_START`/`_END` bracket the linked-in trampoline blob and `len` was
     // checked to be non-zero and at most one page, so source and destination (the identity-mapped
     // `TRAMP_ADDR` page) are valid, non-overlapping regions of `len` bytes.
-    unsafe {
-        ptr::copy_nonoverlapping(start as *const u8, dst, len);
-    }
+    kernel_rust::ptr::copy_nonoverlapping(start as *const u8, dst, len);
     // Patch info block.  CR3, the idle stack top and the entry point are all
     // patched once and stay valid; only stack/cpu/ack change per worker.
     write_volatile((TRAMP_ADDR as usize + INFO_CR3) as *mut u64, read_cr3());
@@ -484,10 +460,8 @@ fn stage_trampoline() -> i32 {
 pub fn smp_init() -> i32 {
     // SAFETY: `smp_init` runs once on the BSP during single-threaded boot bring-up, so nothing
     // else can be reading or writing the `SMP_READY` static concurrently.
-    unsafe {
-        if SMP_READY {
-            return 0;
-        }
+    if SMP_READY.load(Ordering::Relaxed) {
+        return 0;
     }
 
     let present = energy::energy_core_count_present() as usize;
@@ -502,7 +476,7 @@ pub fn smp_init() -> i32 {
             // running task in `smp_ap_entry`.
             // SAFETY: BSP bring-up is single-threaded here; `alloc_idle_task` only allocates
             // and initialises a task.
-            let idle = unsafe { crate::task::alloc_idle_task() };
+            let idle =  crate::task::alloc_idle_task();
             percpu::set_idle_for(cpu, idle);
         }
     }
@@ -519,7 +493,7 @@ pub fn smp_init() -> i32 {
         // the BSP's bring-up loop.
         // SAFETY: `cpu` is below `present`, which was clamped to `MAX_CPUS`, so `cpu_ptr(cpu)`
         // addresses a live `CPU_TABLE` entry and the `lapic_id` read is in bounds.
-        let lapic_id = unsafe { (*cpu_ptr(cpu)).lapic_id };
+        let lapic_id =  kernel_rust::ptr::as_ref(cpu_ptr(cpu)).lapic_id;
 
         // Stamp the shared info block for this worker.  INFO_ACK is cleared
         // first; we do NOT re-stamp 0x8000 for the next worker until this AP
@@ -535,21 +509,21 @@ pub fn smp_init() -> i32 {
         // gap between the two SIPIs.
         // SAFETY: `lapic_id` was read from this CPU's own `CPU_TABLE` entry, so it is that
         // worker's real LAPIC id; the C helpers do the ICR register/MSR writes themselves.
-        
+
             ffi::apic_send_init_ipi(lapic_id);
-        
+
         delay_ms(INIT_SIPI_DELAY_MS);
         // SAFETY: same LAPIC id as above, and `TRAMP_VECTOR` is the SIPI vector for the
         // identity-mapped `TRAMP_ADDR` trampoline page.
-        
+
             ffi::apic_send_sipi(lapic_id, TRAMP_VECTOR);
-        
+
         delay_ms(SIPI_GAP_MS);
         // SAFETY: the second SIPI is the same call as the first, per the INIT-SIPI-SIPI
         // sequence this bring-up uses.
-        
+
             ffi::apic_send_sipi(lapic_id, TRAMP_VECTOR);
-        
+
 
         // Phase 1 — AP_STAGE_TRAMP_READ handshake: the AP must consume the
         // info block (it acks right after read_info) before we ever touch the
@@ -577,9 +551,7 @@ pub fn smp_init() -> i32 {
 
     // SAFETY: still on the BSP during single-threaded boot bring-up; this records that bring-up
     // has finished so a later call short-circuits.
-    unsafe {
-        SMP_READY = true;
-    }
+    SMP_READY.store(true, Ordering::Relaxed);
     0
 }
 
@@ -593,7 +565,7 @@ fn lapic_is_bsp_or_invalid(lapic: u32) -> bool {
         return true;
     }
     // SAFETY: `apic_lapic_id` reads the calling CPU's own LAPIC id register only.
-    lapic ==  ffi::apic_lapic_id() 
+    lapic ==  ffi::apic_lapic_id()
 }
 
 /// Physically take worker `cpu` offline.
@@ -654,7 +626,7 @@ pub fn smp_cpu_offline(cpu: u32) -> i32 {
 
     // The core is parked at a lock-free point, so INIT cannot strand a lock.
     // SAFETY: see above; the C helper does the ICR write itself.
-     ffi::apic_send_init_ipi(lapic) ;
+    ffi::apic_send_init_ipi(lapic);
     // The info block is now free for a later wake: clearing the ACK here is what
     // lets `smp_cpu_online_sipi` tell "fresh core" from "previous wake died".
     write_volatile((TRAMP_ADDR as usize + INFO_ACK) as *mut u32, 0);
@@ -663,7 +635,7 @@ pub fn smp_cpu_offline(cpu: u32) -> i32 {
     let p = cpu_ptr(idx);
     // SAFETY: `cpu` is bounds-checked above, so `p` addresses a live `CPU_TABLE`
     // entry and this clears that core's online flag.
-    unsafe { write_volatile(&raw mut (*p).online, 0) };
+    write_volatile(&raw mut kernel_rust::ptr::as_mut(p).online, 0);
     energy::energy_core_offline(cpu);
     0
 }
@@ -678,7 +650,7 @@ pub fn smp_cpu_online_sipi(cpu: u32) -> i32 {
     let p = cpu_ptr(cpu as usize);
     // SAFETY: `cpu` is bounds-checked above, so `p` addresses a live `CPU_TABLE`
     // entry and reading its LAPIC id is in bounds.
-    let lapic = unsafe { (*p).lapic_id };
+    let lapic =  kernel_rust::ptr::as_ref(p).lapic_id;
     // As in `smp_cpu_offline`: never INIT/SIPI the BSP or an invalid id — an
     // INIT to the BSP resets the machine.
     if lapic_is_bsp_or_invalid(lapic) {
@@ -705,17 +677,17 @@ pub fn smp_cpu_online_sipi(cpu: u32) -> i32 {
     // runs `ltr` again.
     // SAFETY: `cpu` is bounds-checked at the top of this function, so `p` addresses a live
     // `CPU_TABLE` entry, exclusively owned by the BSP until the AP starts.
-    unsafe { install_tss_descriptor(&mut *p, cpu as usize) };
+    install_tss_descriptor(kernel_rust::ptr::as_mut(p), cpu as usize);
 
     // SAFETY: the LAPIC id and SIPI vector are the same values the boot-time
     // bring-up used for this core; the helpers do the ICR writes.
-     ffi::apic_send_init_ipi(lapic) ;
+    ffi::apic_send_init_ipi(lapic);
     delay_ms(INIT_SIPI_DELAY_MS);
     // SAFETY: as above.
-     ffi::apic_send_sipi(lapic, TRAMP_VECTOR) ;
+    ffi::apic_send_sipi(lapic, TRAMP_VECTOR);
     delay_ms(SIPI_GAP_MS);
     // SAFETY: as above.
-     ffi::apic_send_sipi(lapic, TRAMP_VECTOR) ;
+    ffi::apic_send_sipi(lapic, TRAMP_VECTOR);
 
     // Wait for the core to consume the block, then to finish bring-up.
     let mut ack_waits = 0;
@@ -766,7 +738,7 @@ pub fn smp_migrate_to_master() {
         // SAFETY: `schedule` is the scheduler switch routine, called from task
         // context with no lock held; the pending target re-homes this task on
         // core 0, where this call returns.
-         crate::mlfq::schedule() ;
+        crate::mlfq::schedule();
     }
 }
 
@@ -867,7 +839,7 @@ pub fn set_tss_esp0(cpu: usize, esp0: u64) {
     let p = cpu_ptr(cpu);
     // SAFETY: `cpu` is bounds-checked against `MAX_CPUS` above, so `p` addresses a live
     // `CPU_TABLE` entry and the `tss.rsp0` store is in bounds.
-    unsafe { (*p).tss.rsp0 = esp0 };
+    kernel_rust::ptr::as_mut(p).tss.rsp0 = esp0;
 }
 
 /// Point the running core's thread pointer at `base` — the `%fs` base the task
@@ -884,14 +856,14 @@ pub fn set_tls_base(cpu: usize, base: u64) {
     let _ = cpu;
     if base == 0 {
         // SAFETY: loads the kernel data selector; the kernel never dereferences `%fs`.
-         crate::ffi::gdt_load_fs(0x10) ;
+        crate::ffi::gdt_load_fs(0x10);
         return;
     }
 
     // SAFETY: programs IA32_FS_BASE on the calling core.  %fs is deliberately not
     // reloaded afterwards: a selector load would take the base from the
     // descriptor again, and the descriptor's base is zero.
-     crate::ffi::gdt_write_tls(base) ;
+    crate::ffi::gdt_write_tls(base);
 }
 
 /// 0 until the boot core has finished bringing the system up.  While it is 0 the
@@ -918,12 +890,6 @@ pub fn boot_complete() -> bool {
 /// Current CPU index derived from the loaded TSS selector
 /// (slot = TSS_SLOT + TSS_SLOTS * cpu, and each descriptor spans two slots).
 pub fn smp_self_cpu() -> i32 {
-    let sel: u16;
-    // SAFETY: `str` only copies the current task-register selector into an output register; it
-    // reads and writes no memory and does not touch the stack.  %str is 16 bits wide, and the
-    // `:x` modifier asks the assembler for the 16-bit form.
-    unsafe {
-        core::arch::asm!("str {0:x}", out(reg) sel, options(nomem, nostack));
-    }
+    let sel = kernel_rust::cpu::read_task_register();
     ((((sel as usize) >> 3) - TSS_SLOT) / TSS_SLOTS) as i32
 }

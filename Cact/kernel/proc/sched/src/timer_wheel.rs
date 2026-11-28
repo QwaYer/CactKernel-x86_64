@@ -6,7 +6,7 @@
 //! Tasks chain through `wait_next`. `timer_wheel_tick` runs from the timer path;
 //! wakeups enqueue under [`crate::task::SCHEDULER_LOCK`].
 
-use core::cell::SyncUnsafeCell;
+use kernel_rust::cell::KCell;
 use core::ptr;
 use crate::task::{TaskStruct, TaskState, SCHEDULER_LOCK};
 use crate::sync::{irq_spinlock_acquire, irq_spinlock_release};
@@ -32,10 +32,10 @@ impl TimerSlot {
         }
         // SAFETY: `task` is non-null and, per this wheel's contract, a live scheduler task, so
         // reading its `proc` field is in bounds.
-        let p = unsafe { (*task).proc };
+        let p =  kernel_rust::ptr::as_ref(task).proc;
         if !p.is_null() {
             // SAFETY: `p` is the task's live `ProcMeta` (non-null checked here).
-            unsafe { (*p).wait_next = self.head };
+            kernel_rust::ptr::as_mut(p).wait_next = self.head;
         }
         self.head = task;
         self.count += 1;
@@ -54,13 +54,6 @@ struct TimerWheel {
     current_tick: u32,
 }
 
-/// Wheel slots hold intrusive lists of sleeping tasks; only accessed with the scheduler
-/// lock during tick processing and `sched_sleep_ticks` registration.
-// SAFETY: `TimerWheel` holds only raw `*mut TaskStruct` heads whose lists are mutated under
-// `SCHEDULER_LOCK` (or during single-threaded init), so sharing the static across threads cannot
-// produce an unsynchronised access to the slots.
-unsafe impl Sync for TimerWheel {}
-
 impl TimerWheel {
     const fn new() -> Self {
         Self {
@@ -70,17 +63,17 @@ impl TimerWheel {
     }
 }
 
-static SLEEP_WHEEL: SyncUnsafeCell<TimerWheel> = SyncUnsafeCell::new(TimerWheel::new());
+static SLEEP_WHEEL: KCell<TimerWheel> = KCell::new(TimerWheel::new());
 
 #[inline]
 fn sleep_wheel_mut() -> *mut TimerWheel {
-    SLEEP_WHEEL.get()
+    SLEEP_WHEEL.as_ptr()
 }
 
 pub fn timer_wheel_global_init() {
     // SAFETY: called from `task_init` during single-threaded boot, before interrupts or other
     // CPUs exist, so nothing else can observe `SLEEP_WHEEL` while it is reset here.
-    let sw = unsafe { &mut *sleep_wheel_mut() };
+    let sw =  kernel_rust::ptr::as_mut(sleep_wheel_mut());
     sw.current_tick = 0;
     for slot in &mut sw.slots {
         slot.head  = ptr::null_mut();
@@ -92,27 +85,27 @@ pub fn timer_current_tick() -> u32 {
     // SAFETY: `sleep_wheel_mut` points at the statically allocated `SLEEP_WHEEL`; this performs a
     // single aligned `u32` read of the scheduler-owned `current_tick` counter, whose only writer
     // is the timer tick path advancing the same word.
-    unsafe { (*sleep_wheel_mut()).current_tick }
+    kernel_rust::ptr::as_ref(sleep_wheel_mut()).current_tick
 }
 
 /// # Safety
 ///
 /// `task` must be null or a live `TaskStruct` whose `proc` is null or a live `ProcMeta`; the
 /// caller must be running on the timer/scheduler path (the wheel is not otherwise locked).
-pub unsafe fn timer_wheel_add(task: *mut TaskStruct, sleep_ticks: u32) {
+pub fn timer_wheel_add(task: *mut TaskStruct, sleep_ticks: u32) {
     if task.is_null() {
         return;
     }
     // SAFETY: `sleep_wheel_mut` points at the statically allocated `SLEEP_WHEEL`, which only the
     // timer/scheduler path mutates (see # Safety).
-    let sw = unsafe { &mut *sleep_wheel_mut() };
+    let sw =  kernel_rust::ptr::as_mut(sleep_wheel_mut());
     let wake_tick = sw.current_tick.wrapping_add(sleep_ticks);
     // SAFETY: `task` is non-null and live (see # Safety), so reading its `proc` field is in
     // bounds.
-    let p = unsafe { (*task).proc };
+    let p =  kernel_rust::ptr::as_ref(task).proc;
     if !p.is_null() {
         // SAFETY: `p` is the task's live `ProcMeta` (non-null checked here).
-        unsafe { (*p).sleep_until = wake_tick };
+        kernel_rust::ptr::as_mut(p).sleep_until = wake_tick;
     }
     let slot_idx = (wake_tick as usize) % WHEEL_SIZE;
     sw.slots[slot_idx].push(task);
@@ -122,21 +115,21 @@ pub unsafe fn timer_wheel_add(task: *mut TaskStruct, sleep_ticks: u32) {
 ///
 /// `task` must be null or a live `TaskStruct` whose `proc` is null or a live `ProcMeta`; the
 /// caller must be running on the timer/scheduler path (the wheel is not otherwise locked).
-pub unsafe fn timer_wheel_remove(task: *mut TaskStruct) -> bool {
+pub fn timer_wheel_remove(task: *mut TaskStruct) -> bool {
     if task.is_null() {
         return false;
     }
     // SAFETY: `task` is live (see # Safety), so reading its `proc` field is in bounds.
-    let task_p = unsafe { (*task).proc };
+    let task_p =  kernel_rust::ptr::as_ref(task).proc;
     if task_p.is_null() {
         // Only tasks with a `ProcMeta` ever enter the wheel.
         return false;
     }
     // SAFETY: `sleep_wheel_mut` points at the statically allocated `SLEEP_WHEEL`, whose intrusive
     // lists are only mutated from the timer/scheduler path (see # Safety).
-    let sw = unsafe { &mut *sleep_wheel_mut() };
+    let sw =  kernel_rust::ptr::as_mut(sleep_wheel_mut());
     // SAFETY: `task_p` is the task's live `ProcMeta` (the wheel only ever holds such tasks).
-    let sleep_until = unsafe { (*task_p).sleep_until };
+    let sleep_until =  kernel_rust::ptr::as_ref(task_p).sleep_until;
     let slot_idx = (sleep_until as usize) % WHEEL_SIZE;
     let slot = &mut sw.slots[slot_idx];
 
@@ -146,28 +139,28 @@ pub unsafe fn timer_wheel_remove(task: *mut TaskStruct) -> bool {
     while !cur.is_null() {
         if cur == task {
             // SAFETY: `task_p` is live, so reading its `wait_next` is in bounds.
-            let task_next = unsafe { (*task_p).wait_next };
+            let task_next =  kernel_rust::ptr::as_ref(task_p).wait_next;
             if prev.is_null() {
                 slot.head = task_next;
             } else {
                 // SAFETY: `prev` was reached by walking this slot's chain, so it is a live task.
-                let prev_p = unsafe { (*prev).proc };
+                let prev_p =  kernel_rust::ptr::as_ref(prev).proc;
                 // SAFETY: `prev_p` is that live task's `ProcMeta`.
-                unsafe { (*prev_p).wait_next = task_next };
+                kernel_rust::ptr::as_mut(prev_p).wait_next = task_next;
             }
             slot.count -= 1;
             // SAFETY: `task_p` is live.
-            unsafe { (*task_p).wait_next = ptr::null_mut() };
+            kernel_rust::ptr::as_mut(task_p).wait_next = ptr::null_mut();
             return true;
         }
         prev = cur;
         // SAFETY: `cur` was reached by walking this slot's chain, so it is a live task.
-        let cur_p = unsafe { (*cur).proc };
+        let cur_p =  kernel_rust::ptr::as_ref(cur).proc;
         cur = if cur_p.is_null() {
             ptr::null_mut()
         } else {
             // SAFETY: `cur_p` is that live task's `ProcMeta`.
-            unsafe { (*cur_p).wait_next }
+            kernel_rust::ptr::as_ref(cur_p).wait_next
         };
     }
     false
@@ -180,20 +173,20 @@ pub unsafe fn timer_wheel_remove(task: *mut TaskStruct) -> bool {
 ///
 /// `task` must be null or a live `TaskStruct` with a live `ProcMeta` and a
 /// non-zero `sleep_until`; the caller must hold `SCHEDULER_LOCK`.
-pub unsafe fn timer_wheel_insert(task: *mut TaskStruct) {
+pub fn timer_wheel_insert(task: *mut TaskStruct) {
     if task.is_null() {
         return;
     }
     // SAFETY: `task` is live (see # Safety), so reading its `proc` field is in bounds.
-    let p = unsafe { (*task).proc };
+    let p =  kernel_rust::ptr::as_ref(task).proc;
     if p.is_null() {
         return;
     }
     // SAFETY: `sleep_wheel_mut` is the statically allocated `SLEEP_WHEEL`, mutated here under
     // `SCHEDULER_LOCK` from the scheduler park path.
-    let sw = unsafe { &mut *sleep_wheel_mut() };
+    let sw =  kernel_rust::ptr::as_mut(sleep_wheel_mut());
     // SAFETY: `p` is the task's live `ProcMeta`.
-    let sleep_until = unsafe { (*p).sleep_until };
+    let sleep_until =  kernel_rust::ptr::as_ref(p).sleep_until;
     let slot_idx = (sleep_until as usize) % WHEEL_SIZE;
     sw.slots[slot_idx].push(task);
 }
@@ -210,7 +203,7 @@ pub fn timer_wheel_tick() {
     // when it calls in.
     irq_spinlock_acquire(&raw mut SCHEDULER_LOCK);
 
-    let sw = unsafe { &mut *sleep_wheel_mut() };
+    let sw =  kernel_rust::ptr::as_mut(sleep_wheel_mut());
     sw.current_tick = sw.current_tick.wrapping_add(1);
     let now = sw.current_tick;
     let slot_idx = (now as usize) % WHEEL_SIZE;
@@ -218,26 +211,26 @@ pub fn timer_wheel_tick() {
 
     while !cur.is_null() {
         // SAFETY: `cur` was placed on this slot by this module, so it is a live task.
-        let cur_p = unsafe { (*cur).proc };
+        let cur_p =  kernel_rust::ptr::as_ref(cur).proc;
         // SAFETY: `cur_p` is that live task's `ProcMeta`.
-        let next = unsafe { (*cur_p).wait_next };
+        let next =  kernel_rust::ptr::as_ref(cur_p).wait_next;
         // SAFETY: `cur_p` is live.
-        unsafe { (*cur_p).wait_next = ptr::null_mut() };
+        kernel_rust::ptr::as_mut(cur_p).wait_next = ptr::null_mut();
         // SAFETY: `cur_p` is live.
-        let sleep_until = unsafe { (*cur_p).sleep_until };
+        let sleep_until =  kernel_rust::ptr::as_ref(cur_p).sleep_until;
         // SAFETY: `cur` is live.
-        let state = unsafe { (*cur).state };
+        let state =  kernel_rust::ptr::as_ref(cur).state;
 
         if sleep_until <= now {
             if matches!(state, TaskState::Sleeping) {
                 // SAFETY: `cur_p` is live.
-                unsafe { (*cur_p).sleep_until = 0 };
+                kernel_rust::ptr::as_mut(cur_p).sleep_until = 0;
                 // SAFETY: `cur` is live and owned by this drained wheel list.
-                unsafe { (*cur).state = TaskState::Ready };
+                kernel_rust::ptr::as_mut(cur).state = TaskState::Ready;
                 // SAFETY: `cur` is live.
-                let priority = unsafe { (*cur).priority };
+                let priority =  kernel_rust::ptr::as_ref(cur).priority;
                 // SAFETY: `cur` is live; the enqueue runs under `SCHEDULER_LOCK`.
-                unsafe { mlfq::mlfq_enqueue_locked(cur, priority) };
+                mlfq::mlfq_enqueue_locked(cur, priority);
             }
         } else {
             let future_slot = (sleep_until as usize) % WHEEL_SIZE;
@@ -256,7 +249,7 @@ pub fn timer_wheel_tick() {
 /// caller is), so crates that must not write `unsafe` can sleep.
 pub fn sleep_ticks(ticks: u32) {
     // SAFETY: the caller is a task context with `SCHEDULER_LOCK` free.
-     sched_sleep_ticks(ticks) ;
+    sched_sleep_ticks(ticks);
 }
 
 /// # Safety
@@ -269,7 +262,7 @@ pub fn sched_sleep_ticks(ticks: u32) {
 
     let cur = crate::task::current_task();
     // SAFETY: `cur` is the live current task (non-null checked just below).
-    let cur_p = if cur.is_null() { ptr::null_mut() } else { unsafe { (*cur).proc } };
+    let cur_p = if cur.is_null() { ptr::null_mut() } else {  kernel_rust::ptr::as_ref(cur).proc  };
     if cur.is_null() || cur_p.is_null() {
         // the lock was acquired above.
         irq_spinlock_release(&raw mut SCHEDULER_LOCK);
@@ -283,24 +276,24 @@ pub fn sched_sleep_ticks(ticks: u32) {
     // a sleep/poll (dhcpd's `recvfrom <= 0 → sleep(1)`).  Do not park a Zombie:
     // switch away and leave it unqueued for its parent to reap.
     // SAFETY: `cur` is the live current task (non-null checked above).
-    let cur_state = unsafe { (*cur).state };
+    let cur_state =  kernel_rust::ptr::as_ref(cur).state;
     if matches!(cur_state, TaskState::Zombie) {
         // the lock was acquired above.
         irq_spinlock_release(&raw mut SCHEDULER_LOCK);
         // SAFETY: `schedule` is the core switch routine, called with the lock free;
         // `sched_park_prev` leaves a Zombie task unqueued, so it does not come back.
-         crate::mlfq::schedule() ;
+        crate::mlfq::schedule();
         return;
     }
 
     // SAFETY: `sleep_wheel_mut` is the statically allocated `SLEEP_WHEEL`, mutated here under
     // `SCHEDULER_LOCK`.
-    let sw = unsafe { &mut *sleep_wheel_mut() };
+    let sw =  kernel_rust::ptr::as_mut(sleep_wheel_mut());
     let sleep_until = sw.current_tick.wrapping_add(ticks);
     // SAFETY: `cur` is the live current task (non-null checked above).
-    unsafe { (*cur).state = TaskState::Sleeping };
+    kernel_rust::ptr::as_mut(cur).state = TaskState::Sleeping;
     // SAFETY: `cur_p` is the live current task's `ProcMeta` (non-null checked above).
-    unsafe { (*cur_p).sleep_until = sleep_until };
+    kernel_rust::ptr::as_mut(cur_p).sleep_until = sleep_until;
     // The wheel insertion itself is done by `sched_park_prev` once this task has
     // actually parked, so "in the wheel" means "parked" and a concurrent waker
     // never queues a task another core is still running.
@@ -310,5 +303,5 @@ pub fn sched_sleep_ticks(ticks: u32) {
 
     // SAFETY: `schedule` is the scheduler's core switch routine, called here as the documented
     // sleep path under no held lock.
-     crate::mlfq::schedule() ;
+    crate::mlfq::schedule();
 }
