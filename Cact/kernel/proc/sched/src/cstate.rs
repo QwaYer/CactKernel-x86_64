@@ -194,7 +194,7 @@ pub extern "C" fn energy_cstate_init() -> i32 {
     // SAFETY: single-threaded boot bring-up, after ACPI is initialised;
     // `acpi_cstates_probe` only evaluates ACPI methods and calls back into
     // `energy_cstate_configure`.
-    unsafe { ffi::acpi_cstates_probe() };
+     ffi::acpi_cstates_probe() ;
     *init_done() = true;
     0
 }
@@ -284,7 +284,7 @@ pub extern "C" fn energy_cstate_idle(cpu: u32) -> i32 {
     // otherwise fall back to HLT, which is C1.
     let hint = cstates()[target as usize].mwait_hint;
     // SAFETY: `cpu_has_monitor` is a value-only CPUID accessor.
-    let has_mwait = unsafe { ffi::cpu_has_monitor() } != 0;
+    let has_mwait =  ffi::cpu_has_monitor()  != 0;
     if hint >= 0 && has_mwait {
         mwait_idle(hint as u32);
     } else {
@@ -308,9 +308,9 @@ pub extern "C" fn energy_ipi_init() -> i32 {
     let wake = ipi_wake_isr as unsafe extern "C" fn() as usize as u64;
     // SAFETY: `IPI_INIT_DONE` guarantees this runs once, during boot after the IDT is loaded;
     // `IPI_HALT_VECTOR` is a valid IDT index and `halt` is the matching ISR stub.
-    unsafe { ffi::set_idt_gate(IPI_HALT_VECTOR as i32, halt) };
+     ffi::set_idt_gate(IPI_HALT_VECTOR as i32, halt) ;
     // SAFETY: as above, for the wake vector and its matching ISR stub.
-    unsafe { ffi::set_idt_gate(IPI_WAKE_VECTOR as i32, wake) };
+     ffi::set_idt_gate(IPI_WAKE_VECTOR as i32, wake) ;
     0
 }
 
@@ -336,7 +336,7 @@ fn ipi_send(dst_cpu: u32, vector: u32) -> i32 {
     // SAFETY: `lapic_id` has been checked for the invalid sentinel above and `vector` is one of
     // this controller's own IDT vectors; `apic_send_ipi` takes them by value and does the ICR
     // register/MSR write itself.
-    let rc = unsafe { ffi::apic_send_ipi(lapic_id, vector) };
+    let rc =  ffi::apic_send_ipi(lapic_id, vector) ;
     if rc == 0 {
         if let Some(c) = counts(dst_cpu) {
             c.sent(vector).fetch_add(1, Ordering::SeqCst);

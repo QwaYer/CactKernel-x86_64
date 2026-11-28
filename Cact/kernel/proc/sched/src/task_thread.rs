@@ -97,21 +97,21 @@ pub unsafe extern "C" fn sched_create_thread(
     // Inherit the parent's `ProcMeta` (signal dispositions, uid/gid, cwd...)
     // and then override everything that is per-thread.
     // SAFETY: both blocks are live and `ProcMeta`-sized; the copy stays inside both.
-    unsafe {
+    
         ffi::memory_copy(
             child_p_raw as *mut c_void,
             parent_proc as *const c_void,
             core::mem::size_of::<ProcMeta>(),
         )
-    };
+    ;
     // SAFETY: both blocks are live and `TaskStruct`-sized; the copy stays inside both.
-    unsafe {
+    
         ffi::memory_copy(
             child_raw as *mut c_void,
             parent_raw as *const c_void,
             core::mem::size_of::<TaskStruct>(),
         )
-    };
+    ;
 
     // SAFETY: `child_raw`/`child_p_raw` are fresh, exclusively owned copies made above.
     let child = unsafe { &mut *child_raw };
@@ -164,7 +164,7 @@ pub unsafe extern "C" fn sched_create_thread(
     let stack_top = kstack as usize + KERNEL_STACK_SIZE;
     // SAFETY: `kstack` is a live `KERNEL_STACK_SIZE`-byte stack, so the top 12 words lie inside.
     let frame = unsafe { core::slice::from_raw_parts_mut((stack_top - 12 * 8) as *mut u64, 12) };
-    let tramp = ffi::user_task_trampoline as *const () as u64;
+    let tramp = ffi::user_trampoline_addr();
     frame[0] = 0;
     frame[1] = 0;
     frame[2] = 0;

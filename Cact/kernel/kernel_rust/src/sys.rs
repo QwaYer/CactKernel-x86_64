@@ -158,4 +158,79 @@ extern "C" {
 
     // ---- Multiboot2 command line (multiboot2.h) -------------------------
     pub fn mb2_cmdline_value(key: *const c_char, buf: *mut u8, cap: i32) -> i32;
+
+    // ---- scheduler (`sched`) task/context services ----------------------
+    pub fn memory_copy(dst: *mut c_void, src: *const c_void, size: usize);
+    pub fn memory_set(dst: *mut c_void, val: u8, size: usize);
+    pub fn switch_to(old_esp: *mut u64, new_esp: u64);
+    pub fn switch_paging(pd: *mut u64);
+    pub fn kernel_task_trampoline();
+    pub fn user_task_trampoline();
+    pub fn fork_task_trampoline();
+
+    // ---- APIC / LAPIC timer / IPI (apic.h) ------------------------------
+    pub fn apic_lapic_id() -> u32;
+    pub fn apic_x2apic_mode() -> bool;
+    pub fn apic_send_ipi(dest_lapic: u32, vector: u32) -> i32;
+    pub fn apic_send_init_ipi(dest_lapic: u32);
+    pub fn apic_send_sipi(dest_lapic: u32, vector: u32);
+    pub fn apic_ap_online();
+    pub fn lapic_timer_ticks_per_ms() -> u32;
+    pub fn lapic_timer_start_periodic(ticks_per_ms: u32);
+    /// The two C-state IPI ISR stubs (`device_isrs.asm`), taken by address.
+    pub fn ipi_halt_isr();
+    pub fn ipi_wake_isr();
+
+    // ---- IDT / GDT / TLS (idt.h, gdt.h) ---------------------------------
+    pub fn set_idt_gate(n: i32, handler: u64);
+    pub fn idt_reload();
+    pub fn gdt_flush(gdt_ptr: u64);
+    pub fn gdt_write_tls(base: u64);
+    pub fn gdt_write_gs_base(base: u64);
+    pub fn gdt_load_fs(sel: u16);
+
+    // ---- CPU bring-up primitives (cpu_ops.c) ----------------------------
+    pub fn fpu_global_init() -> i32;
+    pub fn pat_init();
+    pub fn cpu_syscall_commit() -> i32;
+    pub fn cpu_has_monitor() -> i32;
+
+    // ---- ACPI services (acpi) -------------------------------------------
+    pub fn acpi_available() -> i32;
+    pub fn acpi_cstates_probe() -> i32;
+    pub fn AcpiGetTable(signature: *const u8, instance: u32, out_table: *mut *mut u8) -> u32;
+
+    // ---- ELF loader (elf.c) ---------------------------------------------
+    pub fn load_elf(path: *const u8, pd: *mut u64, tracker: *mut c_void) -> *mut c_void;
+    pub fn load_elf_interp(
+        path: *const u8,
+        interp_path: *const u8,
+        pd: *mut u64,
+        tracker: *mut c_void,
+        info: *mut c_void,
+    ) -> *mut c_void;
+    pub fn elf_get_interp_path(path: *const u8, out: *mut u8, out_max: i32) -> i32;
+    pub fn elf_get_brk_start(node: *mut c_void) -> u64;
+    pub fn elf_load_exec_symtab(path: *const u8, proc: *mut c_void);
+
+    // ---- VFS core helpers (vfs.c) ---------------------------------------
+    pub fn vfs_walk_path(root: *mut c_void, path: *const u8) -> *mut c_void;
+    pub fn vfs_walk_path_follow(
+        root: *mut c_void,
+        path: *const u8,
+        err_out: *mut i32,
+    ) -> *mut c_void;
+    pub fn vfs_check_perm(node: *mut c_void, perm: u32) -> i32;
+    pub fn close_vfs(node: *mut c_void);
+    pub fn open_vfs(node: *mut c_void);
+    pub fn file_ref(f: *mut c_void) -> *mut c_void;
+    pub fn file_unref(f: *mut c_void) -> i32;
+
+    // ---- scheduler-owned globals whose storage lives in the C kernel ----
+    /// The BSP `task switch` TSS (`gdt.c`); only its address is used.
+    pub static mut tss_entry: u8;
+    /// The VFS root node pointer (`vfs.c`).
+    pub static mut vfs_root: *mut c_void;
+    /// The statically assigned `sigreturn` syscall number.
+    pub static sys_sigreturn_num: u32;
 }

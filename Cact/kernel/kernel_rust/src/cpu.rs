@@ -276,3 +276,129 @@ pub fn halt_forever() -> ! {
         unsafe { core::arch::asm!("hlt", options(nomem, nostack)); }
     }
 }
+
+// ---- APIC / LAPIC timer / IPI ---------------------------------------------
+
+/// The calling CPU's LAPIC id (`apic_lapic_id`).
+pub fn apic_lapic_id() -> u32 {
+    // SAFETY: a leaf helper that reads this CPU's LAPIC id; no pointers cross.
+    unsafe { sys::apic_lapic_id() }
+}
+
+/// Whether the kernel booted with the x2APIC interface selected.
+pub fn apic_x2apic_mode() -> bool {
+    // SAFETY: no preconditions; reads the boot-selected APIC mode.
+    unsafe { sys::apic_x2apic_mode() }
+}
+
+/// Send `vector` as a fixed IPI to the LAPIC `dest_lapic`.  Returns `0` on success.
+pub fn apic_send_ipi(dest_lapic: u32, vector: u32) -> i32 {
+    // SAFETY: both arguments are plain values; the C side does the ICR/MSR write.
+    unsafe { sys::apic_send_ipi(dest_lapic, vector) }
+}
+
+/// Send INIT to the LAPIC `dest_lapic` (AP bring-up).
+pub fn apic_send_init_ipi(dest_lapic: u32) {
+    // SAFETY: `dest_lapic` is a target id; the C side encodes the ICR.
+    unsafe { sys::apic_send_init_ipi(dest_lapic) };
+}
+
+/// Send a SIPI for `vector` to the LAPIC `dest_lapic` (AP bring-up).
+pub fn apic_send_sipi(dest_lapic: u32, vector: u32) {
+    // SAFETY: both arguments are plain values; the C side encodes the ICR.
+    unsafe { sys::apic_send_sipi(dest_lapic, vector) };
+}
+
+/// Mark the calling AP online in the kernel's AP bookkeeping.
+pub fn apic_ap_online() {
+    // SAFETY: no preconditions; the calling core is the one brought online.
+    unsafe { sys::apic_ap_online() };
+}
+
+/// BSP-calibrated LAPIC tick rate (ticks per millisecond); `0` before calibration.
+pub fn lapic_timer_ticks_per_ms() -> u32 {
+    // SAFETY: no preconditions; a value read.
+    unsafe { sys::lapic_timer_ticks_per_ms() }
+}
+
+/// Arm the calling CPU's LAPIC timer at `ticks_per_ms`, periodic.
+pub fn lapic_timer_start_periodic(ticks_per_ms: u32) {
+    // SAFETY: `ticks_per_ms` is a plain value; the C side programs this CPU's timer.
+    unsafe { sys::lapic_timer_start_periodic(ticks_per_ms) };
+}
+
+/// Kernel VA of the IPI_HALT ISR stub (`set_idt_gate` handler argument).
+pub fn ipi_halt_isr_addr() -> u64 {
+    sys::ipi_halt_isr as unsafe extern "C" fn() as usize as u64
+}
+
+/// Kernel VA of the IPI_WAKEUP ISR stub (`set_idt_gate` handler argument).
+pub fn ipi_wake_isr_addr() -> u64 {
+    sys::ipi_wake_isr as unsafe extern "C" fn() as usize as u64
+}
+
+// ---- IDT / GDT / TLS ------------------------------------------------------
+
+/// Point IDT gate `n` at `handler` (a kernel VA).
+pub fn set_idt_gate(n: i32, handler: u64) {
+    // SAFETY: `n` is a valid gate index and `handler` a live kernel entry point;
+    // the C side writes the gate.
+    unsafe { sys::set_idt_gate(n, handler) };
+}
+
+/// Reload the IDT on the calling CPU.
+pub fn idt_reload() {
+    // SAFETY: no preconditions; reloads the already-built IDT.
+    unsafe { sys::idt_reload() };
+}
+
+/// Load the GDT described by `gdt_ptr` (a descriptor-table pointer value).
+pub fn gdt_flush(gdt_ptr: u64) {
+    // SAFETY: `gdt_ptr` names a built GDT descriptor the caller owns.
+    unsafe { sys::gdt_flush(gdt_ptr) };
+}
+
+/// Program the calling core's per-task `%fs` base (IA32_FS_BASE).
+pub fn gdt_write_tls(base: u64) {
+    // SAFETY: writes only this core's FS-base MSR.
+    unsafe { sys::gdt_write_tls(base) };
+}
+
+/// Program the calling core's per-CPU `%gs` base (IA32_GS_BASE) and clear
+/// IA32_KERNEL_GS_BASE, so `swapgs` covers a ring-3 entry/exit.
+pub fn gdt_write_gs_base(base: u64) {
+    // SAFETY: writes only this core's GS-base MSRs.
+    unsafe { sys::gdt_write_gs_base(base) };
+}
+
+/// Load `sel` into `%fs` on the calling core.
+pub fn gdt_load_fs(sel: u16) {
+    // SAFETY: no memory is touched; loads the selector register.
+    unsafe { sys::gdt_load_fs(sel) };
+}
+
+// ---- CPU bring-up primitives ----------------------------------------------
+
+/// Enable x87+SSE (CR0/CR4) on the calling CPU; returns `0` on success.
+pub fn fpu_global_init() -> i32 {
+    // SAFETY: no preconditions; programs this CPU's control registers.
+    unsafe { sys::fpu_global_init() }
+}
+
+/// Program the calling CPU's IA32_PAT MSR.
+pub fn pat_init() {
+    // SAFETY: no preconditions; writes this CPU's PAT MSR.
+    unsafe { sys::pat_init() };
+}
+
+/// Program the calling CPU's fast-syscall MSRs (SYSENTER/STAR/FMASK).
+pub fn cpu_syscall_commit() -> i32 {
+    // SAFETY: no preconditions; writes this CPU's syscall MSRs.
+    unsafe { sys::cpu_syscall_commit() }
+}
+
+/// Whether the CPU advertises MONITOR/MWAIT (CPUID.01H:ECX bit 3).
+pub fn has_monitor() -> bool {
+    // SAFETY: no preconditions; a CPUID-derived value.
+    unsafe { sys::cpu_has_monitor() != 0 }
+}

@@ -379,7 +379,7 @@ pub extern "C" fn smp_ap_entry() -> ! {
     let p = unsafe { &mut *p };
 
     // SAFETY: loading the per-CPU GDT just built for this CPU is the documented AP bring-up step.
-    unsafe { ffi::gdt_flush((&raw const p.gp) as u64) };
+     ffi::gdt_flush((&raw const p.gp) as u64) ;
     // SAFETY: `sel` is this CPU's TSS selector (`TSS_SLOT + TSS_SLOTS * cpu`) and that TSS is
     // initialised.
     unsafe { core::arch::asm!("ltr {0:x}", in(reg) sel, options(nomem, nostack)) };
@@ -390,21 +390,21 @@ pub extern "C" fn smp_ap_entry() -> ! {
     crate::percpu::percpu_gs_init(cpu as u32);
     // SAFETY: the shared kernel IDT is already built and loaded on the BSP; reloading it makes
     // this AP use it too.
-    unsafe { ffi::idt_reload() };
+     ffi::idt_reload() ;
 
     // Per-CPU CPU setup the BSP does once at boot.  These touch *per-core*
     // registers/MSRs, so every core must do them itself; skipping them is what
     // made `-smp 4` fault with #UD (SIGILL) the moment ring-3 code ran an SSE
     // instruction (CR4.OSFXSR was set only on the BSP).
     // SAFETY: each call programs only the calling CPU's own registers/MSRs.
-    let _ = unsafe { ffi::fpu_global_init() };
+    let _ =  ffi::fpu_global_init() ;
     // SAFETY: as above, for the calling CPU's IA32_PAT MSR.
-    unsafe { ffi::pat_init() };
+     ffi::pat_init() ;
     // SAFETY: as above, for the calling CPU's fast-syscall MSRs.
-    let _ = unsafe { ffi::cpu_syscall_commit() };
+    let _ =  ffi::cpu_syscall_commit() ;
 
     // SAFETY: brings this AP online in the APIC layer; its LAPIC is mapped and enabled.
-    unsafe { ffi::apic_ap_online() };
+     ffi::apic_ap_online() ;
 
     // Adopt this CPU's idle task as its running context.  `this_cpu()` resolves
     // correctly now that this AP's per-CPU TSS is loaded.
@@ -415,7 +415,7 @@ pub extern "C" fn smp_ap_entry() -> ! {
 
     // Online in the energy governor and idle from the start.
     // SAFETY: reads this CPU's own LAPIC id; the LAPIC is mapped and enabled.
-    let lapic_id = unsafe { ffi::apic_lapic_id() };
+    let lapic_id =  ffi::apic_lapic_id() ;
     let _ = energy::energy_core_online(cpu as u32, lapic_id);
     energy::energy_core_mark_idle(cpu as u32);
     write_volatile(&raw mut p.online, 1);
@@ -429,11 +429,11 @@ pub extern "C" fn smp_ap_entry() -> ! {
         // in apic_init(), which runs before bring-up, so the rate is ready.)
         // SAFETY: `lapic_timer_ticks_per_ms` is a value-only getter; the LAPIC is
         // mapped and enabled on this CPU (apic_ap_online above).
-        let per_ms = unsafe { ffi::lapic_timer_ticks_per_ms() };
+        let per_ms =  ffi::lapic_timer_ticks_per_ms() ;
         if per_ms != 0 {
             // SAFETY: `per_ms` is the calibrated rate and this programs the calling
             // CPU's own LAPIC timer.
-            unsafe { ffi::lapic_timer_start_periodic(per_ms) };
+             ffi::lapic_timer_start_periodic(per_ms) ;
         }
     }
 
@@ -538,21 +538,21 @@ pub extern "C" fn smp_init() -> i32 {
         // gap between the two SIPIs.
         // SAFETY: `lapic_id` was read from this CPU's own `CPU_TABLE` entry, so it is that
         // worker's real LAPIC id; the C helpers do the ICR register/MSR writes themselves.
-        unsafe {
+        
             ffi::apic_send_init_ipi(lapic_id);
-        }
+        
         delay_ms(INIT_SIPI_DELAY_MS);
         // SAFETY: same LAPIC id as above, and `TRAMP_VECTOR` is the SIPI vector for the
         // identity-mapped `TRAMP_ADDR` trampoline page.
-        unsafe {
+        
             ffi::apic_send_sipi(lapic_id, TRAMP_VECTOR);
-        }
+        
         delay_ms(SIPI_GAP_MS);
         // SAFETY: the second SIPI is the same call as the first, per the INIT-SIPI-SIPI
         // sequence this bring-up uses.
-        unsafe {
+        
             ffi::apic_send_sipi(lapic_id, TRAMP_VECTOR);
-        }
+        
 
         // Phase 1 — AP_STAGE_TRAMP_READ handshake: the AP must consume the
         // info block (it acks right after read_info) before we ever touch the
@@ -596,7 +596,7 @@ fn lapic_is_bsp_or_invalid(lapic: u32) -> bool {
         return true;
     }
     // SAFETY: `apic_lapic_id` reads the calling CPU's own LAPIC id register only.
-    lapic == unsafe { ffi::apic_lapic_id() }
+    lapic ==  ffi::apic_lapic_id() 
 }
 
 /// Physically take worker `cpu` offline.
@@ -657,7 +657,7 @@ pub fn smp_cpu_offline(cpu: u32) -> i32 {
 
     // The core is parked at a lock-free point, so INIT cannot strand a lock.
     // SAFETY: see above; the C helper does the ICR write itself.
-    unsafe { ffi::apic_send_init_ipi(lapic) };
+     ffi::apic_send_init_ipi(lapic) ;
     // The info block is now free for a later wake: clearing the ACK here is what
     // lets `smp_cpu_online_sipi` tell "fresh core" from "previous wake died".
     write_volatile((TRAMP_ADDR as usize + INFO_ACK) as *mut u32, 0);
@@ -712,13 +712,13 @@ pub fn smp_cpu_online_sipi(cpu: u32) -> i32 {
 
     // SAFETY: the LAPIC id and SIPI vector are the same values the boot-time
     // bring-up used for this core; the helpers do the ICR writes.
-    unsafe { ffi::apic_send_init_ipi(lapic) };
+     ffi::apic_send_init_ipi(lapic) ;
     delay_ms(INIT_SIPI_DELAY_MS);
     // SAFETY: as above.
-    unsafe { ffi::apic_send_sipi(lapic, TRAMP_VECTOR) };
+     ffi::apic_send_sipi(lapic, TRAMP_VECTOR) ;
     delay_ms(SIPI_GAP_MS);
     // SAFETY: as above.
-    unsafe { ffi::apic_send_sipi(lapic, TRAMP_VECTOR) };
+     ffi::apic_send_sipi(lapic, TRAMP_VECTOR) ;
 
     // Wait for the core to consume the block, then to finish bring-up.
     let mut ack_waits = 0;
@@ -890,14 +890,14 @@ pub fn set_tls_base(cpu: usize, base: u64) {
     let _ = cpu;
     if base == 0 {
         // SAFETY: loads the kernel data selector; the kernel never dereferences `%fs`.
-        unsafe { crate::ffi::gdt_load_fs(0x10) };
+         crate::ffi::gdt_load_fs(0x10) ;
         return;
     }
 
     // SAFETY: programs IA32_FS_BASE on the calling core.  %fs is deliberately not
     // reloaded afterwards: a selector load would take the base from the
     // descriptor again, and the descriptor's base is zero.
-    unsafe { crate::ffi::gdt_write_tls(base) };
+     crate::ffi::gdt_write_tls(base) ;
 }
 
 /// 0 until the boot core has finished bringing the system up.  While it is 0 the

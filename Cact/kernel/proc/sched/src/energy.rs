@@ -159,7 +159,7 @@ unsafe fn enumerate_madt_workers(st: &mut EnergyState, bsp_lapic: u32) {
     // SAFETY: `length_p` is a valid, possibly-unaligned pointer inside the table.
     let length = unsafe { ptr::read_unaligned(length_p) } as usize;
     // SAFETY: `apic_x2apic_mode` reports the boot-selected APIC mode and has no preconditions.
-    let x2apic = unsafe { ffi::apic_x2apic_mode() };
+    let x2apic =  ffi::apic_x2apic_mode() ;
     let mut off = MADT_HEADER_LEN;
 
     while off + 2 <= length && (st.present_count as usize) < MAX_CORES {
@@ -251,7 +251,7 @@ pub extern "C" fn energy_init() -> i32 {
 
         // SAFETY: `apic_lapic_id` is a leaf C helper that reads this CPU's LAPIC ID; it takes no
         // pointers and returns a plain value.
-        let bsp_lapic = unsafe { ffi::apic_lapic_id() };
+        let bsp_lapic =  ffi::apic_lapic_id() ;
 
         let master = &mut st.cores[MASTER_CPU];
         master.lapic_id = bsp_lapic;

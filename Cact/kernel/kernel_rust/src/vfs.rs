@@ -48,3 +48,57 @@ pub fn as_flush_fd(fd: i32, off: u32, size: u32) {
     // cross.
     unsafe { sys::vfs_as_flush_fd(fd, off, size) };
 }
+
+/// Walk `path` (NUL-terminated) from `root`, without following a final symlink
+/// (`vfs_walk_path`).  Returns the node, or null with `errno` set.
+pub fn walk_path(root: *mut c_void, path: *const u8) -> *mut c_void {
+    // SAFETY: `root` is a live VFS node and `path` a NUL-terminated string.
+    unsafe { sys::vfs_walk_path(root, path) }
+}
+
+/// Walk `path` from `root`, following the final symlink (`vfs_walk_path_follow`).
+/// Returns the node, or null with the errno written to `err_out`.
+pub fn walk_path_follow(root: *mut c_void, path: *const u8, err_out: *mut i32) -> *mut c_void {
+    // SAFETY: `root` is a live node, `path` NUL-terminated, and `err_out` a live
+    // `i32` the C routine writes only on failure.
+    unsafe { sys::vfs_walk_path_follow(root, path, err_out) }
+}
+
+/// Check `node` against permission mask `perm` (`vfs_check_perm`); nonzero =
+/// allowed.
+pub fn check_perm(node: *mut c_void, perm: u32) -> i32 {
+    // SAFETY: `node` is a live VFS node; `perm` is a plain mask.
+    unsafe { sys::vfs_check_perm(node, perm) }
+}
+
+/// Drop a reference to VFS node `node` (`close_vfs`).
+pub fn close(node: *mut c_void) {
+    // SAFETY: `node` is a live node the caller holds a reference to.
+    unsafe { sys::close_vfs(node) };
+}
+
+/// Take a reference to VFS node `node` (`open_vfs`).
+pub fn open(node: *mut c_void) {
+    // SAFETY: `node` is a live node the caller holds a reference to.
+    unsafe { sys::open_vfs(node) };
+}
+
+/// Take a reference to open file object `f` (`file_ref`); returns `f`.
+pub fn file_ref(f: *mut c_void) -> *mut c_void {
+    // SAFETY: `f` is a live open file object.
+    unsafe { sys::file_ref(f) }
+}
+
+/// Drop a reference to open file object `f` (`file_unref`); returns the new
+/// reference count.
+pub fn file_unref(f: *mut c_void) -> i32 {
+    // SAFETY: `f` is a live open file object the caller holds a reference to.
+    unsafe { sys::file_unref(f) }
+}
+
+/// The kernel's VFS root node pointer (`vfs_root`, a C global).
+pub fn root() -> *mut c_void {
+    // SAFETY: `vfs_root` is a C global; `addr_of!` reads it without forming a
+    // reference, so no `static mut` reference is created.
+    unsafe { core::ptr::addr_of!(sys::vfs_root).read() }
+}

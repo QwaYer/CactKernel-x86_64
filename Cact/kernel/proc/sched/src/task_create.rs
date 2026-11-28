@@ -77,7 +77,7 @@ pub unsafe extern "C" fn create_task(entry_point: *const c_void) -> *mut TaskStr
     // SAFETY: `stack` is a live `KERNEL_STACK_SIZE`-byte kernel stack, so the top 9 words lie
     // inside it.
     let frame = unsafe { core::slice::from_raw_parts_mut((stack_top - 9 * 8) as *mut u64, 9) };
-    let tramp = ffi::kernel_task_trampoline as *const () as u64;
+    let tramp = ffi::kernel_trampoline_addr();
     frame[0] = 0;
     frame[1] = 0;
     frame[2] = 0;
@@ -180,7 +180,7 @@ fn create_user_task_internal(entry_point: *const c_void, add_to_list: bool) -> *
     // SAFETY: `kstack` is a live `KERNEL_STACK_SIZE`-byte kernel stack, so the top 12 words lie
     // inside it.
     let frame = unsafe { core::slice::from_raw_parts_mut((stack_top - 12 * 8) as *mut u64, 12) };
-    let tramp = ffi::user_task_trampoline as *const () as u64;
+    let tramp = ffi::user_trampoline_addr();
     frame[0] = 0;
     frame[1] = 0;
     frame[2] = 0;
@@ -385,7 +385,7 @@ pub unsafe extern "C" fn create_elf_task(path: *const u8) -> *mut TaskStruct {
     let mut interp_path = [0u8; 256];
     // SAFETY: `path` is a NUL-terminated kernel string and `interp_path` a live 256-byte buffer.
     let has_interp =
-        unsafe { ffi::elf_get_interp_path(path, interp_path.as_mut_ptr(), 256) } > 0;
+         ffi::elf_get_interp_path(path, interp_path.as_mut_ptr(), 256)  > 0;
     let mut interp_info = ffi::InterpInfo {
         main_entry:  0,
         main_base:   0,
@@ -430,7 +430,7 @@ pub unsafe extern "C" fn create_elf_task(path: *const u8) -> *mut TaskStruct {
 
     // Load symbol table for crash traces
     // SAFETY: `path` is a live string and `p` this task's live `ProcMeta`.
-    unsafe { ffi::elf_load_exec_symtab(path, p as *mut ProcMeta as *mut c_void) };
+     ffi::elf_load_exec_symtab(path, p as *mut ProcMeta as *mut c_void) ;
 
     // SAFETY: `t_ref.esp` points at the task's initial kernel-stack frame.
     let stk = t_ref.esp as *mut u64;
@@ -445,18 +445,12 @@ pub unsafe extern "C" fn create_elf_task(path: *const u8) -> *mut TaskStruct {
     if has_interp {
         // With the interpreter mapped too, calc_highest lands above ld.so;
         // the brk must start at the end of the *main* image instead.
-        // SAFETY: `vfs_root` is the kernel's VFS root global.
-        let root = unsafe { ffi::vfs_root.get() };
-        // SAFETY: `root` points at the kernel's VFS root node.
-        let root_node = unsafe { *root };
-        // SAFETY: `root_node` is a live VFS node and `path` a live string.
+        let root_node = ffi::vfs_root();
         // Follow symlinks: /bin, /sbin and /lib are usrmerge links into /usr.
-        let main_node = unsafe {
-            ffi::vfs_walk_path_follow(root_node, path, core::ptr::null_mut())
-        };
+        let main_node = ffi::vfs_walk_path_follow(root_node, path, core::ptr::null_mut());
         let brk = if !main_node.is_null() {
             // SAFETY: `main_node` is a live VFS node (non-null checked here).
-            unsafe { ffi::elf_get_brk_start(main_node) }
+             ffi::elf_get_brk_start(main_node) 
         } else {
             highest
         };

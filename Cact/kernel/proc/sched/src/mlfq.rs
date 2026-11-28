@@ -653,8 +653,7 @@ pub unsafe extern "C" fn schedule() {
     // SAFETY: `next` is live.
     let next_pd = unsafe { (*next).page_directory };
 
-    // SAFETY: `page_directory` is the kernel's global page directory.
-    let kernel_pd = unsafe { ffi::page_directory.get() };
+    let kernel_pd = ffi::page_directory();
 
     let effective_next_pd = if next_pd.is_null() { kernel_pd } else { next_pd };
     let effective_prev_pd = if prev_pd.is_null() { kernel_pd } else { prev_pd };
@@ -663,12 +662,10 @@ pub unsafe extern "C" fn schedule() {
     cact_mm::vmm_sync_kernel_mmio_mappings(effective_next_pd);
 
     if effective_next_pd != effective_prev_pd {
-        // SAFETY: switches CR3 to the incoming live address space.  A page map is
-        // a VA (a `kalloc` one for a process, the kernel-image one for the
-        // kernel's own map) and CR3 takes a physical address.
-        unsafe {
-            ffi::switch_paging(cact_mm::vmm_v2p(effective_next_pd as *const u8) as *mut u64)
-        };
+        // Switches CR3 to the incoming live address space.  A page map is a VA
+        // (a `kalloc` one for a process, the kernel-image one for the kernel's
+        // own map) and CR3 takes a physical address.
+        ffi::switch_paging(cact_mm::vmm_v2p(effective_next_pd as *const u8) as *mut u64);
     }
 
     // SAFETY: `next` is live.
@@ -684,8 +681,7 @@ pub unsafe extern "C" fn schedule() {
             // used by the CPU on ring3->ring0 transitions (interrupts, faults),
             // so they must track the running task per core.
             if me == 0 {
-                // SAFETY: `tss_entry` is the BSP TSS, exclusively updated under `SCHEDULER_LOCK`.
-                let tss_ptr = unsafe { ffi::tss_entry.get() };
+                let tss_ptr = ffi::tss_entry_ptr();
                 // SAFETY: `tss_ptr` is that global's address, used only here.
                 let tss = unsafe { &mut *tss_ptr };
                 tss.rsp0 = esp0;
@@ -708,7 +704,7 @@ pub unsafe extern "C" fn schedule() {
     }
 
     // SAFETY: disables interrupts around the context switch.
-    unsafe { ffi::cli() };
+     ffi::cli() ;
     // One more committed switch, for /proc/stat's `ctxt`.
     CTXT.fetch_add(1, Ordering::Relaxed);
     crate::percpu::schedule_guard().store(0, Ordering::Release);
@@ -718,9 +714,9 @@ pub unsafe extern "C" fn schedule() {
     let next_esp = unsafe { (*next).esp };
     // SAFETY: switches from `prev`'s saved stack to `next`'s; the lock is released and interrupts
     // off, which is the scheduler's core operation.
-    unsafe { ffi::switch_to(prev_esp_slot, next_esp) };
+     ffi::switch_to(prev_esp_slot, next_esp) ;
     // SAFETY: re-enables interrupts, paired with the `cli` above.
-    unsafe { ffi::sti() };
+     ffi::sti() ;
 
     // SAFETY: `current_task` is the scheduler-owned global, read after the switch.
     let cur = crate::task::current_task();

@@ -792,6 +792,7 @@ version = "0.1.0"
 dependencies = [
  "cact_mm",
  "cact_sync",
+ "kernel_rust",
 ]
 
 [[package]]

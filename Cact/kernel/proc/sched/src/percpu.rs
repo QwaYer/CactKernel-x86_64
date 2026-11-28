@@ -366,5 +366,5 @@ pub extern "C" fn percpu_gs_init(cpu: u32) {
     unsafe { (*slot(cpu as usize)).self_index = cpu };
     // SAFETY: `block_ptr` is that CPU's live block and `gdt_write_gs_base` writes only the two
     // GS-base MSRs of the calling core (the core whose bring-up calls this).
-    unsafe { crate::ffi::gdt_write_gs_base(block_ptr(cpu as usize) as u64) };
+     crate::ffi::gdt_write_gs_base(block_ptr(cpu as usize) as u64) ;
 }

@@ -146,9 +146,9 @@ pub fn task_check_kernel_stack() {
     if !ok {
         REPORTED.store(true, Ordering::Relaxed);
         // SAFETY: `printk` takes a static NUL-terminated byte string.
-        unsafe {
+        
             ffi::printk(c"\x01\x32sched: KERNEL STACK OVERFLOW (canary destroyed)\n".as_ptr().cast())
-        };
+        ;
     }
 }
 
@@ -350,10 +350,10 @@ pub(crate) fn task_zero_init(t: *mut TaskStruct, p: *mut ProcMeta) -> bool {
     }
     // SAFETY: `t` is a freshly allocated `TaskStruct` block, so zeroing its whole extent is in
     // bounds.
-    unsafe { ffi::memory_set(t as *mut c_void, 0, core::mem::size_of::<TaskStruct>()) };
+     ffi::memory_set(t as *mut c_void, 0, core::mem::size_of::<TaskStruct>()) ;
     // SAFETY: `p` is a freshly allocated `ProcMeta` block, so zeroing its whole extent is in
     // bounds.
-    unsafe { ffi::memory_set(p as *mut c_void, 0, core::mem::size_of::<ProcMeta>()) };
+     ffi::memory_set(p as *mut c_void, 0, core::mem::size_of::<ProcMeta>()) ;
 
     // SAFETY: `t` is a fresh, exclusively owned `TaskStruct`, now zeroed.
     let t = unsafe { &mut *t };
@@ -365,7 +365,7 @@ pub(crate) fn task_zero_init(t: *mut TaskStruct, p: *mut ProcMeta) -> bool {
         return false;
     }
     // SAFETY: `fds` is a fresh block of exactly `TaskFdTable`'s size; zeroing it is in bounds.
-    unsafe { ffi::memory_set(fds as *mut c_void, 0, core::mem::size_of::<ffi::TaskFdTable>()) };
+     ffi::memory_set(fds as *mut c_void, 0, core::mem::size_of::<ffi::TaskFdTable>()) ;
     p.fds = fds;
 
     let mmap_tbl = cact_mm::kmalloc(core::mem::size_of::<MmapTable>()) as *mut MmapTable;
@@ -411,7 +411,7 @@ pub unsafe extern "C" fn proc_shared_alloc(page_dir: *mut u64) -> *mut ProcShare
     }
     // SAFETY: `s` is a fresh allocation of exactly `ProcShared`'s size, so zeroing it is in
     // bounds.
-    unsafe { ffi::memory_set(s as *mut c_void, 0, core::mem::size_of::<ProcShared>()) };
+     ffi::memory_set(s as *mut c_void, 0, core::mem::size_of::<ProcShared>()) ;
     // SAFETY: `s` is a fresh, exclusively owned `ProcShared`, now zeroed.
     let sr = unsafe { &mut *s };
     sr.refcount = 1;
@@ -493,7 +493,7 @@ pub unsafe extern "C" fn task_init() {
     mlfq::mlfq_init();
     timer_wheel::timer_wheel_global_init();
     // SAFETY: `printk` takes a static NUL-terminated byte string.
-    unsafe { ffi::printk(c"\x01\x36sched: MLFQ, timer wheel, scheduler lock\n".as_ptr().cast()) };
+     ffi::printk(c"\x01\x36sched: MLFQ, timer wheel, scheduler lock\n".as_ptr().cast()) ;
 }
 
 /// Allocate and initialise a bare idle task: pid 0, ring-0, running, with no
@@ -511,7 +511,7 @@ pub unsafe fn alloc_idle_task() -> *mut TaskStruct {
     }
     // SAFETY: `idle` is a fresh allocation of exactly `TaskStruct`'s size; zeroing it is in
     // bounds.
-    unsafe { ffi::memory_set(idle as *mut c_void, 0, core::mem::size_of::<TaskStruct>()) };
+     ffi::memory_set(idle as *mut c_void, 0, core::mem::size_of::<TaskStruct>()) ;
 
     // SAFETY: `idle` is a fresh, exclusively owned `TaskStruct`, now zeroed.
     let idle_t = unsafe { &mut *idle };
@@ -535,7 +535,7 @@ pub unsafe extern "C" fn init_scheduler() -> i32 {
     let idle = unsafe { alloc_idle_task() };
     if idle.is_null() {
         // SAFETY: `printk` takes a static NUL-terminated byte string.
-        unsafe { ffi::printk(c"\x01\x33sched: cannot allocate idle task\n".as_ptr().cast()) };
+         ffi::printk(c"\x01\x33sched: cannot allocate idle task\n".as_ptr().cast()) ;
         return -1;
     }
 
@@ -547,7 +547,7 @@ pub unsafe extern "C" fn init_scheduler() -> i32 {
     unsafe { task_list_tail = idle };
 
     // SAFETY: `printk` takes a static NUL-terminated byte string.
-    unsafe { ffi::printk(c"\x01\x36sched: idle task pid 0, circular run queue\n".as_ptr().cast()) };
+     ffi::printk(c"\x01\x36sched: idle task pid 0, circular run queue\n".as_ptr().cast()) ;
     0
 }
 

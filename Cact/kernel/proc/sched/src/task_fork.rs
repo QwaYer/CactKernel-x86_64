@@ -107,13 +107,13 @@ pub unsafe extern "C" fn task_fork(regs: *mut ContextFrame) -> *mut TaskStruct {
 
     // SAFETY: `child_raw` is a live `TaskStruct` owned here and `parent` is the live parent;
     // the copy stays inside both allocations.
-    unsafe {
+    
         ffi::memory_copy(
             child_raw as *mut c_void,
             parent as *const TaskStruct as *const c_void,
             core::mem::size_of::<TaskStruct>(),
         )
-    };
+    ;
 
     let parent_p = parent.proc;
     // SAFETY: `parent_p` is the live parent's `ProcMeta`; it is only read throughout this
@@ -121,13 +121,13 @@ pub unsafe extern "C" fn task_fork(regs: *mut ContextFrame) -> *mut TaskStruct {
     let parent_p_ref = unsafe { &*parent_p };
     // SAFETY: `child_p_raw` is a live `ProcMeta` owned here and `parent_p` is the live parent's
     // `ProcMeta`; the copy stays inside both allocations.
-    unsafe {
+    
         ffi::memory_copy(
             child_p_raw as *mut c_void,
             parent_p as *const c_void,
             core::mem::size_of::<ProcMeta>(),
         )
-    };
+    ;
 
     // SAFETY: `child_raw` is a fresh, exclusively owned `TaskStruct`, zeroed just above by the
     // parent copy.
@@ -220,20 +220,20 @@ pub unsafe extern "C" fn task_fork(regs: *mut ContextFrame) -> *mut TaskStruct {
     }
     let parent_fds = parent_p_ref.fds;
     // SAFETY: `child_fds` and `parent_fds` are live `TaskFdTable`s, so the copy stays inside both.
-    unsafe {
+    
         ffi::memory_copy(
             child_fds as *mut c_void,
             parent_fds as *const c_void,
             core::mem::size_of::<ffi::TaskFdTable>(),
         )
-    };
+    ;
 
     for i in 0..MAX_FD {
         // SAFETY: `child_fds` is a live `TaskFdTable` and `i < MAX_FD`.
         let ft = unsafe { (*child_fds).fd_table[i] };
         if !ft.is_null() {
             // SAFETY: `ft` is a live file object (a non-null entry of the copied table).
-            unsafe { ffi::file_ref(ft as *mut c_void) };
+             ffi::file_ref(ft as *mut c_void) ;
         }
     }
 
@@ -294,13 +294,13 @@ pub unsafe extern "C" fn task_fork(regs: *mut ContextFrame) -> *mut TaskStruct {
         cact_mm::vmm_map(child_pd, vaddr, cphys, (PAGE_USER | PAGE_RW | PAGE_PRESENT) as i32);
         // SAFETY: the child's and parent's stack pages are live and distinct, so the copy stays
         // inside both.
-        unsafe {
+        
             ffi::memory_copy(
                 ustack_phys_by_idx(child_p, i),
                 ustack_phys_by_idx(parent_p_ref, i) as *const c_void,
                 PAGE_SIZE as usize,
             )
-        };
+        ;
     }
 
     // No `open_vfs` here: the child inherits the parent's *file descriptions*
@@ -337,7 +337,7 @@ pub unsafe extern "C" fn task_fork(regs: *mut ContextFrame) -> *mut TaskStruct {
     // two save areas agree.
     frame[0] = regs.r15; frame[1] = regs.r14; frame[2] = regs.r13; frame[3] = regs.r12;
     frame[4] = regs.rbp; frame[5] = regs.rbx;
-    frame[6] = ffi::fork_task_trampoline as *const () as u64;
+    frame[6] = ffi::fork_trampoline_addr();
 
     let c = SWITCH_WORDS + 1;   // base of the context frame
     frame[c + 0]  = regs.r15; frame[c + 1]  = regs.r14; frame[c + 2]  = regs.r13; frame[c + 3]  = regs.r12;
@@ -670,7 +670,7 @@ unsafe fn close_all_fds(t: *mut TaskStruct) {
             // SAFETY: `fds` is the live fd table and `i < MAX_FD`.
             unsafe { (*fds).fd_table[i] = ptr::null_mut() };
             // SAFETY: `ft` is a live file object (a non-null slot of the table).
-            unsafe { ffi::file_unref(ft as *mut c_void) };
+             ffi::file_unref(ft as *mut c_void) ;
         }
     }
 }
@@ -701,7 +701,7 @@ fn reap_task_free(t: *mut TaskStruct, last: bool) {
                 let ft = unsafe { (*p.fds).fd_table[j] };
                 if !ft.is_null() {
                     // SAFETY: `ft` is a live file object (a non-null slot of the table).
-                    unsafe { ffi::file_unref(ft as *mut c_void) };
+                     ffi::file_unref(ft as *mut c_void) ;
                 }
             }
             // `p.fds` is a live allocation owned by this dying thread group.

@@ -40,9 +40,7 @@ pub(crate) fn map_sigreturn_trampoline_on_pd(t: *mut TaskStruct, pd: *mut u64) {
     let page = unsafe { core::slice::from_raw_parts_mut(phys, PAGE_SIZE as usize) };
 
     page.fill(0);
-    // SAFETY: `sys_sigreturn_num` is a kernel global holding the statically assigned syscall
-    // number; reading it has no preconditions.
-    let sigret_num: u32 = unsafe { ffi::sys_sigreturn_num };
+    let sigret_num: u32 = ffi::sys_sigreturn_num();
 
     let tramp_vaddr: u64 = 0xBEFFF000;
     // sub rsp, 8          — undo the `ret` that popped ret_addr, so sigreturn

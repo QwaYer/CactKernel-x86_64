@@ -43,7 +43,7 @@ fn cpuid(leaf: u32, subleaf: u32) -> (u32, u32, u32, u32) {
     let (mut a, mut b, mut c, mut d) = (0u32, 0u32, 0u32, 0u32);
     // SAFETY: `cact_cpuid` writes exactly the four out-pointers it is handed and
     // reads nothing else; the locals are live for the whole call.
-    unsafe { ffi::cact_cpuid(leaf, subleaf, &mut a, &mut b, &mut c, &mut d) };
+     ffi::cact_cpuid(leaf, subleaf, &mut a, &mut b, &mut c, &mut d) ;
     (a, b, c, d)
 }
 

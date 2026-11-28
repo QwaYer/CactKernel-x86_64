@@ -7,7 +7,27 @@
 
 use crate::sys;
 
+use core::ffi::c_void;
+
 const PAGE_SIZE: usize = 4096;
+
+/// Copy `size` bytes from `src` to `dst` (`memory_copy`, the kernel's `memcpy`).
+///
+/// `src` is readable and `dst` writable for `size` bytes; the ranges must not
+/// overlap.
+pub fn copy(dst: *mut u8, src: *const u8, size: usize) {
+    // SAFETY: the caller contract above sizes both buffers; `memory_copy` is a
+    // non-overlapping byte copy.
+    unsafe { sys::memory_copy(dst as *mut c_void, src as *const c_void, size) };
+}
+
+/// Fill `size` bytes at `dst` with `val` (`memory_set`, the kernel's `memset`).
+///
+/// `dst` must be writable for `size` bytes.
+pub fn set(dst: *mut u8, val: u8, size: usize) {
+    // SAFETY: the caller contract above sizes the buffer.
+    unsafe { sys::memory_set(dst as *mut c_void, val, size) };
+}
 
 /// An owned, zeroed 4 KiB kernel page (`kalloc`), freed on [`Page::free`].
 pub struct Page {

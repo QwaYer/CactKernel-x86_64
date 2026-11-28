@@ -124,7 +124,7 @@ pub unsafe extern "C" fn task_exec(
     // SAFETY: `shared` is the live thread-group state; resetting its tracker is in bounds.
     let mm_ptr = unsafe { core::ptr::addr_of_mut!((*shared).mm) };
     // SAFETY: `mm_ptr` is the live current task's page tracker.
-    unsafe { ffi::proc_tracker_init(mm_ptr) };
+     ffi::proc_tracker_init(mm_ptr) ;
     // the lock was acquired above.
     irq_spinlock_release(&raw mut SCHEDULER_LOCK);
 
@@ -134,7 +134,7 @@ pub unsafe extern "C" fn task_exec(
     let mut interp_path = [0u8; 256];
     // SAFETY: `path` is a NUL-terminated kernel string and `interp_path` a live 256-byte buffer.
     let has_interp =
-        unsafe { ffi::elf_get_interp_path(path, interp_path.as_mut_ptr(), 256) } > 0;
+         ffi::elf_get_interp_path(path, interp_path.as_mut_ptr(), 256)  > 0;
     let mut interp_info = ffi::InterpInfo {
         main_entry:  0,
         main_base:   0,
@@ -145,18 +145,12 @@ pub unsafe extern "C" fn task_exec(
 
     // Check execute permission before loading
     {
-        // SAFETY: `vfs_root` is the kernel's VFS root global.
-        let root = unsafe { ffi::vfs_root.get() };
-        // SAFETY: `root` points at the kernel's VFS root node.
-        let root_node = unsafe { *root };
-        // SAFETY: `root_node` is a live VFS node and `path` a live string.
+        let root_node = ffi::vfs_root();
         // Follow symlinks: /bin, /sbin and /lib are usrmerge links into /usr.
-        let exec_node = unsafe {
-            ffi::vfs_walk_path_follow(root_node, path, core::ptr::null_mut())
-        };
+        let exec_node = ffi::vfs_walk_path_follow(root_node, path, core::ptr::null_mut());
         // SAFETY: `exec_node` is null or a live VFS node.
         let perm_ok = !exec_node.is_null()
-            && unsafe { ffi::vfs_check_perm(exec_node, 0x01) } >= 0;
+            && ffi::vfs_check_perm(exec_node, 0x01) >= 0;
         if !perm_ok {
             // SAFETY: `new_pd` is a live address space owned here.
             cact_mm::vmm_free_address_space(new_pd);
@@ -174,7 +168,7 @@ pub unsafe extern "C" fn task_exec(
         let mm_ptr = unsafe { core::ptr::addr_of_mut!((*shared).mm) };
         // SAFETY: `path`/`interp_path` are strings, `new_pd` the address space just created,
         // `mm_ptr` this task's tracker and `interp_info` a live local.
-        unsafe {
+        
             ffi::load_elf_interp(
                 path,
                 interp_path.as_ptr(),
@@ -182,14 +176,14 @@ pub unsafe extern "C" fn task_exec(
                 mm_ptr,
                 core::ptr::addr_of_mut!(interp_info),
             )
-        }
+        
     } else {
         // SAFETY: `shared` is the live current task's thread-group state, so this tracker
         // address is in bounds.
         let mm_ptr = unsafe { core::ptr::addr_of_mut!((*shared).mm) };
         // SAFETY: `path` is a live string, `new_pd` the fresh address space and `mm_ptr` this
         // task's tracker.
-        unsafe { ffi::load_elf(path, new_pd, mm_ptr) }
+         ffi::load_elf(path, new_pd, mm_ptr) 
     };
     if entry.is_null() {
         // SAFETY: `new_pd` is a live address space owned here.
@@ -203,7 +197,7 @@ pub unsafe extern "C" fn task_exec(
 
     // Load symbol table for crash traces
     // SAFETY: `path` is a live string and `p` the live task's `ProcMeta`.
-    unsafe { ffi::elf_load_exec_symtab(path, p as *mut c_void) };
+     ffi::elf_load_exec_symtab(path, p as *mut c_void) ;
 
     // `SCHEDULER_LOCK` is the scheduler's global spinlock; it was released above.
     irq_spinlock_acquire(&raw mut SCHEDULER_LOCK);
@@ -220,21 +214,15 @@ pub unsafe extern "C" fn task_exec(
     for page in &new_ustack_pages {
         let us = *page as *mut u8;
         // SAFETY: `us` is a page allocated by `kalloc` above.
-        unsafe { ffi::memory_set(us as *mut c_void, 0, PAGE_SIZE as usize) };
+         ffi::memory_set(us as *mut c_void, 0, PAGE_SIZE as usize) ;
     }
 
     {
-        // SAFETY: `vfs_root` is the kernel's VFS root global.
-        let root = unsafe { ffi::vfs_root.get() };
-        // SAFETY: `root` points at the kernel's VFS root node.
-        let root_node = unsafe { *root };
-        // SAFETY: `root_node` is a live VFS node and `path` a live string.
-        let file = unsafe {
-            ffi::vfs_walk_path_follow(root_node, path, core::ptr::null_mut())
-        };
+        let root_node = ffi::vfs_root();
+        let file = ffi::vfs_walk_path_follow(root_node, path, core::ptr::null_mut());
         if !file.is_null() {
             // SAFETY: `file` is a live VFS node (non-null checked here).
-            let brk = unsafe { ffi::elf_get_brk_start(file) };
+            let brk =  ffi::elf_get_brk_start(file) ;
             // SAFETY: `shared` is the live current task's thread-group state.
             unsafe { (*shared).brk_start = brk };
             // SAFETY: `shared` is live.
@@ -249,8 +237,7 @@ pub unsafe extern "C" fn task_exec(
     // SAFETY: `p` is the live current task's `ProcMeta`.
     let stack_base = unsafe { (*p).stack_base };
     let esp0 = stack_base as u64 + KERNEL_STACK_SIZE as u64;
-    // SAFETY: `tss_entry` is the kernel TSS global.
-    let tss_ptr = unsafe { ffi::tss_entry.get() };
+    let tss_ptr = ffi::tss_entry_ptr();
     // SAFETY: `tss_ptr` points at the kernel TSS.
     unsafe { (*tss_ptr).rsp0 = esp0 };
     // Sets the ring-0 stack the upcoming user entry will trap onto.
@@ -269,7 +256,7 @@ pub unsafe extern "C" fn task_exec(
         Some(n) => n,
         None => {
             // SAFETY: `printk` takes a static NUL-terminated byte string.
-            unsafe { ffi::printk(c"exec: abort: argv copy / stack overflow\n".as_ptr().cast()) };
+             ffi::printk(c"exec: abort: argv copy / stack overflow\n".as_ptr().cast()) ;
             // SAFETY: `p` is the live current task's `ProcMeta`.
             unsafe { (*p).ustack_phys = old_ustack_pages[0] };
             // SAFETY: `p` is live.
@@ -289,7 +276,7 @@ pub unsafe extern "C" fn task_exec(
         Some(n) => n,
         None => {
             // SAFETY: `printk` takes a static NUL-terminated byte string.
-            unsafe { ffi::printk(c"exec: abort: envp copy / stack overflow\n".as_ptr().cast()) };
+             ffi::printk(c"exec: abort: envp copy / stack overflow\n".as_ptr().cast()) ;
             // SAFETY: `p` is the live current task's `ProcMeta`.
             unsafe { (*p).ustack_phys = old_ustack_pages[0] };
             // SAFETY: `p` is live.
@@ -348,7 +335,7 @@ pub unsafe extern "C" fn task_exec(
     let ptr_overhead = (argc as u64 + envc as u64 + 6) * 8;
     if sp < ustack_virt + ptr_overhead {
         // SAFETY: `printk` takes a static NUL-terminated byte string.
-        unsafe { ffi::printk(c"exec: abort: stack layout preflight failed\n".as_ptr().cast()) };
+         ffi::printk(c"exec: abort: stack layout preflight failed\n".as_ptr().cast()) ;
         // SAFETY: `p` is the live current task's `ProcMeta`.
         unsafe { (*p).ustack_phys = old_ustack_pages[0] };
         // SAFETY: `p` is live.
@@ -446,7 +433,7 @@ pub unsafe extern "C" fn task_exec(
         let ft = unsafe { (*fds).fd_table[i] };
         if !ft.is_null() && exec_cloexec(ft as *mut c_void) {
             // SAFETY: `ft` is a live file object.
-            unsafe { ffi::file_unref(ft as *mut c_void) };
+             ffi::file_unref(ft as *mut c_void) ;
             // SAFETY: `p` is live.
             let fds_mut = unsafe { (*p).fds };
             // SAFETY: `fds_mut` is this task's live fd table.
@@ -463,7 +450,7 @@ pub unsafe extern "C" fn task_exec(
     unsafe { (*t).page_directory = new_pd };
     // SAFETY: switches CR3 to the freshly loaded address space; CR3 takes the
     // map's physical address and `new_pd` is a `kalloc` VA.
-    unsafe { ffi::switch_paging(cact_mm::vmm_v2p(new_pd as *const u8) as *mut u64) };
+     ffi::switch_paging(cact_mm::vmm_v2p(new_pd as *const u8) as *mut u64) ;
     if !old_pd.is_null() {
         // SAFETY: `old_pd` is this task's previous, now-unreferenced address space.
         cact_mm::vmm_free_address_space(old_pd);

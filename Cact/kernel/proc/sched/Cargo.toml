@@ -9,6 +9,7 @@ edition = "2021"
 [dependencies]
 cact_sync = { path = "../../sync" }
 cact_mm   = { path = "../../memory/rust_mm" }
+kernel_rust = { path = "../../kernel_rust" }
 
 [lib]
 name       = "sched"

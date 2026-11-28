@@ -40,10 +40,13 @@ extern crate alloc;
 
 mod sys;
 
+pub mod acpi;
 pub mod cell;
 pub mod console;
+pub mod context;
 pub mod cpu;
 pub mod devfs;
+pub mod elf;
 pub mod eventfd;
 pub mod frame;
 pub mod fs;

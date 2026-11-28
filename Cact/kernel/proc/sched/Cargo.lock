@@ -7,10 +7,18 @@ name = "cact_mm"
 version = "0.1.0"
 dependencies = [
  "cact_sync",
+ "kernel_rust",
 ]
 
 [[package]]
 name = "cact_sync"
+version = "0.1.0"
+dependencies = [
+ "kernel_rust",
+]
+
+[[package]]
+name = "kernel_rust"
 version = "0.1.0"
 
 [[package]]
@@ -19,4 +27,5 @@ version = "0.1.0"
 dependencies = [
  "cact_mm",
  "cact_sync",
+ "kernel_rust",
 ]
