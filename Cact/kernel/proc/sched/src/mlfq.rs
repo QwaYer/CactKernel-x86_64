@@ -13,7 +13,7 @@ use core::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use crate::task::{TaskStruct, TaskState, SCHEDULER_LOCK};
 use crate::sync::{irq_spinlock_acquire, irq_spinlock_release};
 use crate::ffi;
-use crate::intrusive_queue::{IntrusiveQueue, Link};
+use crate::intrusive_queue::IntrusiveQueue;
 
 // The MLFQ policy constants (levels, quanta, boost target) live in the pure
 // `mlfq_policy` module; re-export them so the existing `crate::mlfq::MLFQ_*`
@@ -24,18 +24,7 @@ pub use crate::mlfq_policy::{
 };
 
 // The ready/sleep queues are intrusive FIFOs of `TaskStruct` whose link is
-// `queue_next`; the mechanics come from the pure `intrusive_queue` module.
-impl Link for TaskStruct {
-    #[inline]
-    fn next(node: *mut Self) -> *mut Self {
-        kernel_rust::ptr::as_ref(node).queue_next
-    }
-    #[inline]
-    fn set_next(node: *mut Self, next: *mut Self) {
-        kernel_rust::ptr::as_mut(node).queue_next = next;
-    }
-}
-
+// `queue_next` (the `Link` impl lives with the type, in `cact_sync`).
 type MlfqQueue = IntrusiveQueue<TaskStruct>;
 
 /// One logical CPU's ready queues: an MLFQ level per priority class.

@@ -51,6 +51,7 @@ pub mod eventfd;
 pub mod frame;
 pub mod fs;
 pub mod galloc;
+pub mod intrusive_queue;
 pub mod mem;
 pub mod mm;
 pub mod net;

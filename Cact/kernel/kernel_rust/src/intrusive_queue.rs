@@ -9,23 +9,22 @@
 //! link to its `queue_next` field) and the host tests implement for a plain
 //! struct.
 //!
-//! The accessors are associated functions taking the node as a raw pointer, so
-//! the queue itself never dereferences a pointer: it only moves pointer values
-//! around, and each `Link` implementation decides how (safely) to reach the
-//! link field.  That keeps this module free of `unsafe` while it stays the
-//! single source of truth for the MLFQ queue mechanics, unit-tested on the host
-//! by `Kernel-Unit-Tests-for-Cact/` (P2.1).
+//! It lives in `kernel_rust` — not in its consumer `sched` — because following
+//! the links dereferences raw pointers, which only this crate may do; `sched`
+//! re-exports it and stays under `#![forbid(unsafe_code)]`.
+//!
+//! No hardware access, no globals and no FFI, so this is the single source of
+//! truth for the MLFQ queue mechanics and is unit-tested on the host by
+//! `Kernel-Unit-Tests-for-Cact/` (P2.1).
 
 use core::ptr;
 
-/// A node that can be threaded onto an [`IntrusiveQueue`].  `next`/`set_next`
-/// are associated functions so a `Link` implementation can reach the link field
-/// through whatever safe accessor it has (the kernel's uses `kernel_rust::ptr`).
-pub trait Link: Sized {
+/// A node that can be threaded onto an [`IntrusiveQueue`].
+pub trait Link {
     /// The next node in the queue, or null.
-    fn next(node: *mut Self) -> *mut Self;
+    fn next(&self) -> *mut Self;
     /// Overwrite the next-node link.
-    fn set_next(node: *mut Self, next: *mut Self);
+    fn set_next(&mut self, next: *mut Self);
 }
 
 /// An intrusive FIFO.  Invariants: `count` equals the number of nodes reachable
@@ -60,13 +59,13 @@ impl<T: Link> IntrusiveQueue<T> {
     /// Append `node` at the tail.
     pub fn push(&mut self, node: &mut T) {
         let p: *mut T = node;
-        T::set_next(p, ptr::null_mut());
+        node.set_next(ptr::null_mut());
         if self.tail.is_null() {
             self.head = p;
         } else {
-            // `self.tail` is non-null and, by the invariant, points at a live
-            // node still owned by this queue; this only rewrites its link.
-            T::set_next(self.tail, p);
+            // SAFETY: `self.tail` is non-null and, by the invariant, points at a
+            // live node still owned by this queue; this only rewrites its link.
+            unsafe { (*self.tail).set_next(p) };
         }
         self.tail = p;
         self.count += 1;
@@ -78,12 +77,14 @@ impl<T: Link> IntrusiveQueue<T> {
             return ptr::null_mut();
         }
         let t = self.head;
-        self.head = T::next(t);
+        // SAFETY: `t` is the non-null head, a live node owned by this queue.
+        let next = unsafe { (*t).next() };
+        self.head = next;
         if self.head.is_null() {
             self.tail = ptr::null_mut();
         }
-        // Clearing the popped node's link keeps the invariant.
-        T::set_next(t, ptr::null_mut());
+        // SAFETY: `t` is that live node; clearing its link keeps the invariant.
+        unsafe { (*t).set_next(ptr::null_mut()) };
         self.count -= 1;
         t
     }
@@ -98,23 +99,26 @@ impl<T: Link> IntrusiveQueue<T> {
         let mut cur = self.head;
         while !cur.is_null() {
             if cur == node {
-                let node_next = T::next(node);
+                // SAFETY: `node` is non-null and owned by this queue.
+                let node_next = unsafe { (*node).next() };
                 if prev.is_null() {
                     self.head = node_next;
                 } else {
-                    // `prev` was reached by walking this queue's chain, so it is
-                    // a live node still owned by the queue.
-                    T::set_next(prev, node_next);
+                    // SAFETY: `prev` was reached by walking this queue's chain, so
+                    // it is a live node still owned by the queue.
+                    unsafe { (*prev).set_next(node_next) };
                 }
                 if self.tail == node {
                     self.tail = prev;
                 }
                 self.count -= 1;
-                T::set_next(node, ptr::null_mut());
+                // SAFETY: `node` is live and owned by this queue.
+                unsafe { (*node).set_next(ptr::null_mut()) };
                 return true;
             }
             prev = cur;
-            cur = T::next(cur);
+            // SAFETY: `cur` was reached by walking this queue's chain.
+            cur = unsafe { (*cur).next() };
         }
         false
     }

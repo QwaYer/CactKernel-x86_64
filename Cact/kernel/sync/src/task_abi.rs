@@ -59,6 +59,20 @@ pub struct TaskStruct {
     pub proc:           *mut ProcMeta,    // 72
 }
 
+// `TaskStruct` links into an intrusive FIFO (`kernel_rust::intrusive_queue`)
+// through its `queue_next` field.  The impl lives here, next to the field,
+// because the orphan rule requires it in the crate that defines the type.
+impl kernel_rust::intrusive_queue::Link for TaskStruct {
+    #[inline]
+    fn next(&self) -> *mut Self {
+        self.queue_next
+    }
+    #[inline]
+    fn set_next(&mut self, next: *mut Self) {
+        self.queue_next = next;
+    }
+}
+
 /// Refcounted state shared by every task of one thread group (a process).
 ///
 /// A process is a thread group: its leader plus every thread created with

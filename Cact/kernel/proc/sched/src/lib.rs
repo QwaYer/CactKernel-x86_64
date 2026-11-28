@@ -19,7 +19,10 @@ pub mod energy_model;
 pub mod topology;
 pub mod cpu_topo;
 pub mod placement;
-pub mod intrusive_queue;
+// The generic intrusive FIFO follows links by dereferencing raw pointers, so it
+// lives in `kernel_rust`; re-exported here so `crate::intrusive_queue::…` keeps
+// working with no `unsafe` of our own.
+pub use kernel_rust::intrusive_queue;
 pub mod mlfq_policy;
 pub mod task;
 pub mod mlfq;
