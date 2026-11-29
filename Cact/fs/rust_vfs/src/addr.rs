@@ -208,8 +208,7 @@ unsafe fn as_find(owner: *mut c_void, ino: u32) -> *mut AddrSpace {
 }
 
 /// Register the raw backing read/write callbacks for `(owner, ino)`.
-#[no_mangle]
-pub unsafe extern "C" fn vfs_as_set_backing(
+pub fn vfs_as_set_backing(
     owner: *mut c_void,
     ino: u32,
     rfn: Option<BackingFn>,
@@ -227,8 +226,7 @@ pub unsafe extern "C" fn vfs_as_set_backing(
 }
 
 /// Set the logical file size (grows the backing memfd as needed).
-#[no_mangle]
-pub unsafe extern "C" fn vfs_as_setsize(owner: *mut c_void, ino: u32, size: u64) {
+pub fn vfs_as_setsize(owner: *mut c_void, ino: u32, size: u64) {
     let a = unsafe { as_of(owner, ino) };
     if a.is_null() {
         return;
@@ -246,8 +244,7 @@ pub unsafe extern "C" fn vfs_as_setsize(owner: *mut c_void, ino: u32, size: u64)
 }
 
 /// Current logical size, or -1.
-#[no_mangle]
-pub unsafe extern "C" fn vfs_as_size(owner: *mut c_void, ino: u32) -> i64 {
+pub fn vfs_as_size(owner: *mut c_void, ino: u32) -> i64 {
     let a = unsafe { as_of(owner, ino) };
     if a.is_null() {
         return -1;
@@ -289,8 +286,7 @@ unsafe fn populate(a: *mut AddrSpace, off: u64, size: u32) {
     }
 }
 
-#[no_mangle]
-pub unsafe extern "C" fn vfs_as_read(
+pub fn vfs_as_read(
     owner: *mut c_void,
     ino: u32,
     off: u64,
@@ -315,8 +311,7 @@ pub unsafe extern "C" fn vfs_as_read(
     unsafe { kernel_rust::fs::memfd_read((*a).mfd, off, buf as *mut u8, n) }
 }
 
-#[no_mangle]
-pub unsafe extern "C" fn vfs_as_write(
+pub fn vfs_as_write(
     owner: *mut c_void,
     ino: u32,
     off: u64,
@@ -365,8 +360,7 @@ pub unsafe extern "C" fn vfs_as_write(
     w
 }
 
-#[no_mangle]
-pub unsafe extern "C" fn vfs_as_truncate(owner: *mut c_void, ino: u32, length: u64) -> i32 {
+pub fn vfs_as_truncate(owner: *mut c_void, ino: u32, length: u64) -> i32 {
     let a = unsafe { as_of(owner, ino) };
     if a.is_null() {
         return -1;
@@ -386,8 +380,7 @@ pub unsafe extern "C" fn vfs_as_truncate(owner: *mut c_void, ino: u32, length: u
 }
 
 /// Flush the pages of `[off, off+size)` to the backing store (if any).
-#[no_mangle]
-pub unsafe extern "C" fn vfs_as_flush(owner: *mut c_void, ino: u32, off: u64, size: u64) {
+pub fn vfs_as_flush(owner: *mut c_void, ino: u32, off: u64, size: u64) {
     let a = unsafe { as_find(owner, ino) };
     if a.is_null() {
         return;
@@ -422,8 +415,7 @@ pub unsafe extern "C" fn vfs_as_flush(owner: *mut c_void, ino: u32, off: u64, si
 }
 
 /// Flush every dirty page of every address space (call at unmount / shutdown).
-#[no_mangle]
-pub unsafe extern "C" fn vfs_as_flush_all() {
+pub fn vfs_as_flush_all() {
     // SAFETY: fixed static table; flush is idempotent per object.
     unsafe {
         for i in 0..AS_COUNT {
@@ -436,8 +428,7 @@ pub unsafe extern "C" fn vfs_as_flush_all() {
 }
 
 /// Report `[live objects, page populates, page flushes, capacity]`.
-#[no_mangle]
-pub unsafe extern "C" fn vfs_as_stats(out: *mut u32) {
+pub fn vfs_as_stats(out: *mut u32) {
     if out.is_null() {
         return;
     }
@@ -451,8 +442,7 @@ pub unsafe extern "C" fn vfs_as_stats(out: *mut u32) {
 }
 
 /// Resolve mmap backing: the address space's memfd handle.
-#[no_mangle]
-pub unsafe extern "C" fn vfs_as_backing(
+pub fn vfs_as_backing(
     owner: *mut c_void,
     ino: u32,
     off: u32,
@@ -476,8 +466,7 @@ pub unsafe extern "C" fn vfs_as_backing(
 }
 
 /// Flush then release the address space for `(owner, ino)`.
-#[no_mangle]
-pub unsafe extern "C" fn vfs_as_release(owner: *mut c_void, ino: u32) {
+pub fn vfs_as_release(owner: *mut c_void, ino: u32) {
     // SAFETY: fixed static table.
     unsafe {
         for i in 0..AS_COUNT {

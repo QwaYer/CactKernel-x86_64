@@ -388,8 +388,7 @@ unsafe fn make_node(p: *mut Pipe, name: *const c_char, is_write: u32) -> *mut Vf
 }
 
 /// Create an anonymous pipe; fills `pipefd` with the read and write nodes.
-#[no_mangle]
-pub unsafe extern "C" fn pipe_create(pipefd: *mut *mut VfsNode, flags: i32) -> i32 {
+pub fn pipe_create(pipefd: *mut *mut VfsNode, flags: i32) -> i32 {
     // SAFETY: `pipefd` is a caller-provided two-element array.
     let p = cact_mm::kmalloc(size_of::<Pipe>()) as *mut Pipe;
     if p.is_null() {
@@ -421,8 +420,7 @@ pub unsafe extern "C" fn pipe_create(pipefd: *mut *mut VfsNode, flags: i32) -> i
 
 /// Propagate `O_NONBLOCK` into the shared pipe state (called from
 /// `sys_fcntl(F_SETFL)`; the original accepted the flag but ignored it).
-#[no_mangle]
-pub unsafe extern "C" fn vfs_pipe_set_nonblock(node: *mut VfsNode, on: i32) {
+pub fn vfs_pipe_set_nonblock(node: *mut VfsNode, on: i32) {
     let p = unsafe { pipe_of(node) };
     if p.is_null() || unsafe { (*p).magic } != PIPE_MAGIC {
         return;

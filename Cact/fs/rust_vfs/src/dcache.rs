@@ -230,8 +230,7 @@ pub unsafe fn parent_of(node: *mut VfsNode) -> *mut VfsNode {
 
 /// Remember that `node`'s subtree must not be cached.  Idempotent.  Exported to
 /// C so procfs/devfs can mark their dynamic roots.
-#[no_mangle]
-pub unsafe extern "C" fn vfs_set_nocache(node: *mut VfsNode) {
+pub fn vfs_set_nocache(node: *mut VfsNode) {
     if node.is_null() {
         return;
     }

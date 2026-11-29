@@ -25,6 +25,7 @@ mod mm;
 mod net;
 mod sched;
 mod sync;
+mod vfs;
 mod wireless;
 
 use cact_hv::{ChvMem, ChvMsrs, ChvRegs, ChvSregs};

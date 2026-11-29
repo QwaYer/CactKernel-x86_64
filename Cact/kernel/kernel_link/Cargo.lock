@@ -480,6 +480,7 @@ dependencies = [
  "cact_mm",
  "cact_net",
  "cact_sync",
+ "cact_vfs",
  "sched",
 ]
 

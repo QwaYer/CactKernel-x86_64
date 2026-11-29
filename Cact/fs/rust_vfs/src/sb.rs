@@ -74,8 +74,7 @@ unsafe fn copy_name(dst: *mut c_char, src: *const c_char) {
 }
 
 /// Register (or update) a filesystem type's statfs numbers.  Called at FS init.
-#[no_mangle]
-pub unsafe extern "C" fn vfs_sb_register(
+pub fn vfs_sb_register(
     fstype: *const c_char,
     bsize: u32,
     blocks: u32,

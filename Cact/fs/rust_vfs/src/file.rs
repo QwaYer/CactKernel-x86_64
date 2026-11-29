@@ -16,7 +16,7 @@ use core::ptr;
 use cact_sync::{ProcMeta, TaskStruct};
 
 use crate::abi::*;
-use crate::vfs::{strlcpy, vfs_root, vfs_walk_path_follow};
+use crate::vfs::{strlcpy, vfs_walk_path_follow};
 
 // ── current process access ──────────────────────────────────────────────
 
@@ -35,8 +35,7 @@ unsafe fn current_proc() -> *mut ProcMeta {
 
 // ── file description lifecycle ──────────────────────────────────────────
 
-#[no_mangle]
-pub unsafe extern "C" fn file_alloc(node: *mut VfsNode) -> *mut File {
+pub fn file_alloc(node: *mut VfsNode) -> *mut File {
     if node.is_null() {
         return ptr::null_mut();
     }
@@ -75,8 +74,7 @@ pub unsafe extern "C" fn file_alloc(node: *mut VfsNode) -> *mut File {
     f
 }
 
-#[no_mangle]
-pub unsafe extern "C" fn file_free(f: *mut File) {
+pub fn file_free(f: *mut File) {
     if f.is_null() {
         return;
     }
@@ -101,16 +99,14 @@ pub unsafe extern "C" fn file_free(f: *mut File) {
     }
 }
 
-#[no_mangle]
-pub unsafe extern "C" fn file_ref(f: *mut File) -> *mut File {
+pub fn file_ref(f: *mut File) -> *mut File {
     if !f.is_null() {
         unsafe { (*f).refcount += 1 };
     }
     f
 }
 
-#[no_mangle]
-pub unsafe extern "C" fn file_unref(f: *mut File) -> i32 {
+pub fn file_unref(f: *mut File) -> i32 {
     if f.is_null() {
         return -1;
     }
@@ -130,8 +126,7 @@ pub unsafe extern "C" fn file_unref(f: *mut File) -> i32 {
 
 // ── Path canonicalisation and resolution ────────────────────────────────
 
-#[no_mangle]
-pub unsafe extern "C" fn vfs_make_abs(path: *const c_char, abs: *mut c_char, abs_max: i32) {
+pub fn vfs_make_abs(path: *const c_char, abs: *mut c_char, abs_max: i32) {
     // SAFETY: `path` is NUL-terminated, `abs` has `abs_max` writable bytes, and
     // `current_proc`'s `cwd` is a 256-byte NUL-terminated buffer.
     unsafe {
@@ -226,8 +221,7 @@ unsafe fn canon_abs(path: *const c_char, out: *mut c_char, out_max: i32) {
     }
 }
 
-#[no_mangle]
-pub unsafe extern "C" fn vfs_resolve_path(path: *const c_char) -> *mut VfsNode {
+pub fn vfs_resolve_path(path: *const c_char) -> *mut VfsNode {
     if path.is_null() || unsafe { current_proc() }.is_null() {
         return ptr::null_mut();
     }
@@ -235,12 +229,15 @@ pub unsafe extern "C" fn vfs_resolve_path(path: *const c_char) -> *mut VfsNode {
     unsafe {
         let mut abs = [0 as c_char; 512];
         canon_abs(path, abs.as_mut_ptr(), 512);
-        vfs_walk_path_follow(vfs_root, abs.as_ptr(), ptr::null_mut())
+        vfs_walk_path_follow(
+            kernel_rust::vfs::root() as *mut VfsNode,
+            abs.as_ptr(),
+            ptr::null_mut(),
+        )
     }
 }
 
-#[no_mangle]
-pub unsafe extern "C" fn vfs_resolve_parent_follow(
+pub fn vfs_resolve_parent_follow(
     path: *const c_char,
     basename_out: *mut c_char,
     basename_max: i32,
@@ -279,10 +276,10 @@ pub unsafe extern "C" fn vfs_resolve_parent_follow(
             }
             *basename_out.add(k) = 0;
             if last_slash == 0 {
-                return vfs_root;
+                return kernel_rust::vfs::root() as *mut VfsNode;
             }
             return vfs_walk_path_follow(
-                vfs_root,
+                kernel_rust::vfs::root() as *mut VfsNode,
                 (*proc).cwd.as_ptr() as *const c_char,
                 ptr::null_mut(),
             );
@@ -304,12 +301,15 @@ pub unsafe extern "C" fn vfs_resolve_parent_follow(
             j += 1;
         }
         parent_path[ls] = 0;
-        vfs_walk_path_follow(vfs_root, parent_path.as_ptr(), ptr::null_mut())
+        vfs_walk_path_follow(
+            kernel_rust::vfs::root() as *mut VfsNode,
+            parent_path.as_ptr(),
+            ptr::null_mut(),
+        )
     }
 }
 
-#[no_mangle]
-pub unsafe extern "C" fn vfs_resolve_parent(
+pub fn vfs_resolve_parent(
     path: *const c_char,
     basename_out: *mut c_char,
     basename_max: i32,
@@ -319,8 +319,7 @@ pub unsafe extern "C" fn vfs_resolve_parent(
 
 // ── stat helpers ────────────────────────────────────────────────────────
 
-#[no_mangle]
-pub extern "C" fn vfs_type_to_mode(type_: u32) -> u32 {
+pub fn vfs_type_to_mode(type_: u32) -> u32 {
     match type_ {
         VFS_FILE => 0x8000,        // S_IFREG
         VFS_DIRECTORY => 0x4000,   // S_IFDIR
@@ -332,8 +331,7 @@ pub extern "C" fn vfs_type_to_mode(type_: u32) -> u32 {
     }
 }
 
-#[no_mangle]
-pub unsafe extern "C" fn vfs_fill_stat(node: *mut VfsNode, buf: *mut CactStat) {
+pub fn vfs_fill_stat(node: *mut VfsNode, buf: *mut CactStat) {
     // SAFETY: `node` is live and `buf` points to a writable `cact_stat_t`.
     unsafe {
         (*buf).inode = (*node).inode;
@@ -355,8 +353,7 @@ fn now_epoch_secs() -> u64 {
 }
 
 /// Fill the rich `cact_statx_t` from a node.
-#[no_mangle]
-pub unsafe extern "C" fn vfs_fill_statx(node: *mut VfsNode, buf: *mut CactStatx) {
+pub fn vfs_fill_statx(node: *mut VfsNode, buf: *mut CactStatx) {
     if node.is_null() || buf.is_null() {
         return;
     }
@@ -381,8 +378,7 @@ pub unsafe extern "C" fn vfs_fill_statx(node: *mut VfsNode, buf: *mut CactStatx)
     }
 }
 
-#[no_mangle]
-pub unsafe extern "C" fn vfs_strlcpy(dst: *mut c_char, src: *const c_char, max: i32) {
+pub fn vfs_strlcpy(dst: *mut c_char, src: *const c_char, max: i32) {
     // SAFETY: forwarded to the shared helper, which writes at most `max` bytes.
     unsafe { strlcpy(dst, src, max as usize) };
 }

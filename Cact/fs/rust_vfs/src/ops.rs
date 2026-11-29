@@ -19,8 +19,7 @@ use crate::vfs::finddir_vfs;
 
 /// Flush a file-backed mapping's page-cache range, called on munmap.  Resolves
 /// the fd to its node and flushes `(node->priv, node->inode)`.
-#[no_mangle]
-pub unsafe extern "C" fn vfs_as_flush_fd(fd: i32, off: u32, size: u32) {
+pub fn vfs_as_flush_fd(fd: i32, off: u32, size: u32) {
     if fd < 0 {
         return;
     }
@@ -56,8 +55,7 @@ const MAX_FD: i32 = 256;
 
 // ── Generic I/O dispatch ────────────────────────────────────────────────
 
-#[no_mangle]
-pub unsafe extern "C" fn read_vfs(
+pub fn read_vfs(
     node: *mut VfsNode,
     off: u64,
     size: u32,
@@ -77,8 +75,7 @@ pub unsafe extern "C" fn read_vfs(
     }
 }
 
-#[no_mangle]
-pub unsafe extern "C" fn write_vfs(
+pub fn write_vfs(
     node: *mut VfsNode,
     off: u64,
     size: u32,
@@ -97,8 +94,7 @@ pub unsafe extern "C" fn write_vfs(
     }
 }
 
-#[no_mangle]
-pub unsafe extern "C" fn open_vfs(node: *mut VfsNode) {
+pub fn open_vfs(node: *mut VfsNode) {
     if node.is_null() {
         return;
     }
@@ -110,8 +106,7 @@ pub unsafe extern "C" fn open_vfs(node: *mut VfsNode) {
     }
 }
 
-#[no_mangle]
-pub unsafe extern "C" fn close_vfs(node: *mut VfsNode) {
+pub fn close_vfs(node: *mut VfsNode) {
     if node.is_null() {
         return;
     }
@@ -123,8 +118,7 @@ pub unsafe extern "C" fn close_vfs(node: *mut VfsNode) {
     }
 }
 
-#[no_mangle]
-pub unsafe extern "C" fn ioctl_vfs(node: *mut VfsNode, cmd: u32, arg: *mut c_void) -> i32 {
+pub fn ioctl_vfs(node: *mut VfsNode, cmd: u32, arg: *mut c_void) -> i32 {
     if node.is_null() {
         return -1;
     }
@@ -144,8 +138,7 @@ pub unsafe extern "C" fn ioctl_vfs(node: *mut VfsNode, cmd: u32, arg: *mut c_voi
 // reaches it through these wrappers.  Nodes without fops behave exactly as
 // the node-level wrappers above.
 
-#[no_mangle]
-pub unsafe extern "C" fn read_file_vfs(
+pub fn read_file_vfs(
     f: *mut File,
     off: u64,
     size: u32,
@@ -167,8 +160,7 @@ pub unsafe extern "C" fn read_file_vfs(
     }
 }
 
-#[no_mangle]
-pub unsafe extern "C" fn write_file_vfs(
+pub fn write_file_vfs(
     f: *mut File,
     off: u64,
     size: u32,
@@ -189,8 +181,7 @@ pub unsafe extern "C" fn write_file_vfs(
     }
 }
 
-#[no_mangle]
-pub unsafe extern "C" fn ioctl_file_vfs(f: *mut File, cmd: u32, arg: *mut c_void) -> i32 {
+pub fn ioctl_file_vfs(f: *mut File, cmd: u32, arg: *mut c_void) -> i32 {
     if f.is_null() || unsafe { (*f).node }.is_null() {
         return -1;
     }
@@ -206,8 +197,7 @@ pub unsafe extern "C" fn ioctl_file_vfs(f: *mut File, cmd: u32, arg: *mut c_void
     }
 }
 
-#[no_mangle]
-pub unsafe extern "C" fn poll_file_vfs(f: *mut File, events: u32) -> i32 {
+pub fn poll_file_vfs(f: *mut File, events: u32) -> i32 {
     if f.is_null() || unsafe { (*f).node }.is_null() {
         return 0;
     }
@@ -233,8 +223,7 @@ pub unsafe extern "C" fn poll_file_vfs(f: *mut File, events: u32) -> i32 {
 //   2. memfd — a memfd maps its own storage, so the object offset is the
 //      file offset.
 // Returns 0 with *backing_out > 0 on success, -1 when nothing backs the fd.
-#[no_mangle]
-pub unsafe extern "C" fn vfs_mmap_resolve(
+pub fn vfs_mmap_resolve(
     fd: i32,
     off: u64,
     len: u32,
@@ -310,8 +299,7 @@ pub unsafe extern "C" fn vfs_mmap_resolve(
 
 // ── Directory operations ────────────────────────────────────────────────
 
-#[no_mangle]
-pub unsafe extern "C" fn readdir_vfs(dir: *mut VfsNode, index: u32) -> *mut VfsDirent {
+pub fn readdir_vfs(dir: *mut VfsNode, index: u32) -> *mut VfsDirent {
     if dir.is_null() || unsafe { (*dir).type_ } != VFS_DIRECTORY {
         return ptr::null_mut();
     }
@@ -325,8 +313,7 @@ pub unsafe extern "C" fn readdir_vfs(dir: *mut VfsNode, index: u32) -> *mut VfsD
     }
 }
 
-#[no_mangle]
-pub unsafe extern "C" fn create_vfs(dir: *mut VfsNode, name: *const c_char) -> i32 {
+pub fn create_vfs(dir: *mut VfsNode, name: *const c_char) -> i32 {
     if dir.is_null() || unsafe { (*dir).type_ } != VFS_DIRECTORY {
         return -1;
     }
@@ -346,8 +333,7 @@ pub unsafe extern "C" fn create_vfs(dir: *mut VfsNode, name: *const c_char) -> i
     }
 }
 
-#[no_mangle]
-pub unsafe extern "C" fn delete_vfs(dir: *mut VfsNode, name: *const c_char) -> i32 {
+pub fn delete_vfs(dir: *mut VfsNode, name: *const c_char) -> i32 {
     if dir.is_null() || unsafe { (*dir).type_ } != VFS_DIRECTORY {
         return -1;
     }
@@ -367,8 +353,7 @@ pub unsafe extern "C" fn delete_vfs(dir: *mut VfsNode, name: *const c_char) -> i
     }
 }
 
-#[no_mangle]
-pub unsafe extern "C" fn mkdir_vfs(dir: *mut VfsNode, name: *const c_char) -> i32 {
+pub fn mkdir_vfs(dir: *mut VfsNode, name: *const c_char) -> i32 {
     if dir.is_null() || unsafe { (*dir).type_ } != VFS_DIRECTORY {
         return -1;
     }
@@ -388,8 +373,7 @@ pub unsafe extern "C" fn mkdir_vfs(dir: *mut VfsNode, name: *const c_char) -> i3
     }
 }
 
-#[no_mangle]
-pub unsafe extern "C" fn rmdir_vfs(dir: *mut VfsNode, name: *const c_char) -> i32 {
+pub fn rmdir_vfs(dir: *mut VfsNode, name: *const c_char) -> i32 {
     if dir.is_null() || unsafe { (*dir).type_ } != VFS_DIRECTORY {
         return -1;
     }
@@ -409,8 +393,7 @@ pub unsafe extern "C" fn rmdir_vfs(dir: *mut VfsNode, name: *const c_char) -> i3
     }
 }
 
-#[no_mangle]
-pub unsafe extern "C" fn rename_vfs(
+pub fn rename_vfs(
     dir: *mut VfsNode,
     oldname: *const c_char,
     newname: *const c_char,
@@ -443,8 +426,7 @@ pub unsafe extern "C" fn rename_vfs(
 // NOTE: this is a TOCTOU window — the node's mode/uid/gid or the current task's
 // credentials could change between the check and the VFS operation.  Callers
 // should hold vfs_mutex (or equivalent) across check + operation.
-#[no_mangle]
-pub unsafe extern "C" fn vfs_check_perm(node: *mut VfsNode, perm: u32) -> i32 {
+pub fn vfs_check_perm(node: *mut VfsNode, perm: u32) -> i32 {
     if node.is_null() {
         return -1;
     }
@@ -488,8 +470,7 @@ pub unsafe extern "C" fn vfs_check_perm(node: *mut VfsNode, perm: u32) -> i32 {
 
 // ── truncate / chmod / chown / mknod / stat / poll / lseek ──────────────
 
-#[no_mangle]
-pub unsafe extern "C" fn truncate_vfs(node: *mut VfsNode, length: u64) -> i32 {
+pub fn truncate_vfs(node: *mut VfsNode, length: u64) -> i32 {
     if node.is_null() {
         return -1;
     }
@@ -506,8 +487,7 @@ pub unsafe extern "C" fn truncate_vfs(node: *mut VfsNode, length: u64) -> i32 {
     }
 }
 
-#[no_mangle]
-pub unsafe extern "C" fn chmod_vfs(node: *mut VfsNode, mode: u32) -> i32 {
+pub fn chmod_vfs(node: *mut VfsNode, mode: u32) -> i32 {
     if node.is_null() {
         return -1;
     }
@@ -523,8 +503,7 @@ pub unsafe extern "C" fn chmod_vfs(node: *mut VfsNode, mode: u32) -> i32 {
     }
 }
 
-#[no_mangle]
-pub unsafe extern "C" fn chown_vfs(node: *mut VfsNode, uid: u32, gid: u32) -> i32 {
+pub fn chown_vfs(node: *mut VfsNode, uid: u32, gid: u32) -> i32 {
     if node.is_null() {
         return -1;
     }
@@ -545,8 +524,7 @@ pub unsafe extern "C" fn chown_vfs(node: *mut VfsNode, uid: u32, gid: u32) -> i3
     }
 }
 
-#[no_mangle]
-pub unsafe extern "C" fn mknod_vfs(
+pub fn mknod_vfs(
     dir: *mut VfsNode,
     name: *const c_char,
     mode: u32,
@@ -587,8 +565,7 @@ pub unsafe extern "C" fn mknod_vfs(
     }
 }
 
-#[no_mangle]
-pub unsafe extern "C" fn stat_vfs(node: *mut VfsNode, buf: *mut CactStat) -> i32 {
+pub fn stat_vfs(node: *mut VfsNode, buf: *mut CactStat) -> i32 {
     if node.is_null() || buf.is_null() {
         return -1;
     }
@@ -605,8 +582,7 @@ pub unsafe extern "C" fn stat_vfs(node: *mut VfsNode, buf: *mut CactStat) -> i32
     }
 }
 
-#[no_mangle]
-pub unsafe extern "C" fn poll_vfs(node: *mut VfsNode, events: u32) -> i32 {
+pub fn poll_vfs(node: *mut VfsNode, events: u32) -> i32 {
     if node.is_null() {
         return VFS_POLLNVAL as i32;
     }

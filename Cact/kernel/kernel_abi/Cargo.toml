@@ -21,6 +21,7 @@ cact80211 = { path = "../../net/wireless" }
 cact_crypto = { path = "../../crypto" }
 cact_drm = { path = "../../drivers/gpu/drm/rust_drm" }
 sched     = { path = "../proc/sched" }
+cact_vfs  = { path = "../../fs/rust_vfs" }
 
 [profile.release]
 panic = "abort"

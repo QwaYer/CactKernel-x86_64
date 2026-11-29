@@ -25,11 +25,10 @@ use crate::abi::*;
 /// Maximum directory depth tracked while resolving `..` physically.
 const MAX_PATH_DEPTH: usize = 64;
 
-// ── Globals (the C ABI expects these exact symbols) ─────────────────────
-
-/// Global VFS root — set by the first filesystem mount (mntfs.c).
-#[no_mangle]
-pub static mut vfs_root: *mut VfsNode = ptr::null_mut();
+// ── Globals ─────────────────────────────────────────────────────────────
+//
+// The `vfs_root` global's storage lives in `kernel_abi` (the C symbol); reads
+// go through `kernel_rust::vfs::root()`.
 
 const SYMLINK_ENTRY_INIT: VfsSymlinkEntry = VfsSymlinkEntry {
     node: VfsNode {
@@ -191,8 +190,7 @@ unsafe fn walk_one(dir: *mut VfsNode, name: *const c_char) -> *mut VfsNode {
 // SAFETY: every public entry point below takes the node pointers it dereferences
 // as arguments from C code that owns them (or from the internal walkers, which
 // only ever hand back live nodes).
-#[no_mangle]
-pub unsafe extern "C" fn vfs_init() {
+pub fn vfs_init() {
     unsafe {
         cact_sync::mutex_init(vfs_mutex());
         cact_sync::mutex_init(symlink_mutex());
@@ -202,8 +200,7 @@ pub unsafe extern "C" fn vfs_init() {
     }
 }
 
-#[no_mangle]
-pub unsafe extern "C" fn vfs_mount(
+pub fn vfs_mount(
     host: *mut VfsNode,
     name: *const c_char,
     target: *mut VfsNode,
@@ -212,8 +209,7 @@ pub unsafe extern "C" fn vfs_mount(
 }
 
 /// As [`vfs_mount`], but records the filesystem type name for `/proc/mounts`.
-#[no_mangle]
-pub unsafe extern "C" fn vfs_mount_ex(
+pub fn vfs_mount_ex(
     host: *mut VfsNode,
     name: *const c_char,
     target: *mut VfsNode,
@@ -248,8 +244,7 @@ pub unsafe extern "C" fn vfs_mount_ex(
     0
 }
 
-#[no_mangle]
-pub unsafe extern "C" fn vfs_umount(host: *mut VfsNode, name: *const c_char) -> i32 {
+pub fn vfs_umount(host: *mut VfsNode, name: *const c_char) -> i32 {
     unsafe { cact_sync::mutex_lock(vfs_mutex()) };
     // SAFETY: indices stay below `MOUNT_COUNT <= VFS_MOUNT_MAX`.
     unsafe {
@@ -269,10 +264,9 @@ pub unsafe extern "C" fn vfs_umount(host: *mut VfsNode, name: *const c_char) -> 
 
 // ── Path resolution ─────────────────────────────────────────────────────
 
-#[no_mangle]
-pub unsafe extern "C" fn vfs_walk_path(start: *mut VfsNode, path: *const c_char) -> *mut VfsNode {
+pub fn vfs_walk_path(start: *mut VfsNode, path: *const c_char) -> *mut VfsNode {
     let fallback = if start.is_null() {
-        unsafe { vfs_root }
+        kernel_rust::vfs::root() as *mut VfsNode
     } else {
         start
     };
@@ -336,8 +330,7 @@ pub unsafe extern "C" fn vfs_walk_path(start: *mut VfsNode, path: *const c_char)
     cur
 }
 
-#[no_mangle]
-pub unsafe extern "C" fn finddir_vfs(dir: *mut VfsNode, name: *const c_char) -> *mut VfsNode {
+pub fn finddir_vfs(dir: *mut VfsNode, name: *const c_char) -> *mut VfsNode {
     if name.is_null() {
         return ptr::null_mut();
     }
@@ -357,8 +350,7 @@ pub unsafe extern "C" fn finddir_vfs(dir: *mut VfsNode, name: *const c_char) -> 
 
 /// Resolve a single dirfd-relative name; when `follow` is non-zero and the
 /// result is a symlink, follow it (relative targets resolve from `dir`).
-#[no_mangle]
-pub unsafe extern "C" fn vfs_lookup_child(
+pub fn vfs_lookup_child(
     dir: *mut VfsNode,
     name: *const c_char,
     follow: i32,
@@ -377,7 +369,11 @@ pub unsafe extern "C" fn vfs_lookup_child(
         if len <= 0 {
             return ptr::null_mut();
         }
-        let base = if target[0] == b'/' as c_char { vfs_root } else { dir };
+        let base = if target[0] == b'/' as c_char {
+            kernel_rust::vfs::root() as *mut VfsNode
+        } else {
+            dir
+        };
         let mut err = 0i32;
         walk_path_follow(base, target.as_ptr(), &mut err)
     }
@@ -385,8 +381,7 @@ pub unsafe extern "C" fn vfs_lookup_child(
 
 // ── Symlink pool ────────────────────────────────────────────────────────
 
-#[no_mangle]
-pub unsafe extern "C" fn vfs_symlink_alloc(
+pub fn vfs_symlink_alloc(
     target: *const c_char,
     target_len: u32,
 ) -> *mut VfsNode {
@@ -427,8 +422,7 @@ pub unsafe extern "C" fn vfs_symlink_alloc(
     ptr::null_mut()
 }
 
-#[no_mangle]
-pub unsafe extern "C" fn vfs_readlink_node(
+pub fn vfs_readlink_node(
     node: *mut VfsNode,
     buf: *mut c_char,
     bufsz: u32,
@@ -470,7 +464,7 @@ unsafe fn walk_path_follow(
     path: *const c_char,
     err: *mut i32,
 ) -> *mut VfsNode {
-    let base = if start.is_null() { unsafe { vfs_root } } else { start };
+    let base = if start.is_null() { kernel_rust::vfs::root() as *mut VfsNode } else { start };
     if path.is_null() {
         return base;
     }
@@ -568,8 +562,8 @@ unsafe fn walk_path_follow(
 
                 if *dst == b'/' as c_char {
                     // Absolute target: restart from the root.
-                    cur = vfs_root;
-                    stack[0] = vfs_root;
+                    cur = kernel_rust::vfs::root() as *mut VfsNode;
+                    stack[0] = kernel_rust::vfs::root() as *mut VfsNode;
                     depth = 1;
                 }
                 // A relative target resolves from the directory that holds the
@@ -592,8 +586,7 @@ unsafe fn walk_path_follow(
     cur
 }
 
-#[no_mangle]
-pub unsafe extern "C" fn vfs_walk_path_follow(
+pub fn vfs_walk_path_follow(
     start: *mut VfsNode,
     path: *const c_char,
     err_out: *mut i32,
@@ -608,15 +601,13 @@ pub unsafe extern "C" fn vfs_walk_path_follow(
 
 // ── Node lifetime ───────────────────────────────────────────────────────
 
-#[no_mangle]
-pub unsafe extern "C" fn vfs_node_ref(node: *mut VfsNode) {
+pub fn vfs_node_ref(node: *mut VfsNode) {
     if !node.is_null() {
         unsafe { refcnt(node) }.fetch_add(1, Ordering::AcqRel);
     }
 }
 
-#[no_mangle]
-pub unsafe extern "C" fn vfs_node_unref(node: *mut VfsNode) {
+pub fn vfs_node_unref(node: *mut VfsNode) {
     if node.is_null() {
         return;
     }
@@ -646,8 +637,7 @@ pub unsafe extern "C" fn vfs_node_unref(node: *mut VfsNode) {
 
 // ── Links and unlink ────────────────────────────────────────────────────
 
-#[no_mangle]
-pub unsafe extern "C" fn vfs_symlink(
+pub fn vfs_symlink(
     dir: *mut VfsNode,
     name: *const c_char,
     target: *const c_char,
@@ -687,8 +677,7 @@ pub unsafe extern "C" fn vfs_symlink(
     ret
 }
 
-#[no_mangle]
-pub unsafe extern "C" fn vfs_link(
+pub fn vfs_link(
     dir: *mut VfsNode,
     name: *const c_char,
     target_node: *mut VfsNode,
@@ -726,8 +715,7 @@ pub unsafe extern "C" fn vfs_link(
 /// point between the two steps), and a directory is moved through the
 /// filesystem's `rename2` op when it provides one (else -EINVAL).  Existing
 /// targets are refused with -EEXIST.
-#[no_mangle]
-pub unsafe extern "C" fn vfs_rename_at(
+pub fn vfs_rename_at(
     olddir: *mut VfsNode,
     oldname: *const c_char,
     newdir: *mut VfsNode,
@@ -781,8 +769,7 @@ pub unsafe extern "C" fn vfs_rename_at(
     0
 }
 
-#[no_mangle]
-pub unsafe extern "C" fn vfs_unlink(dir: *mut VfsNode, name: *const c_char) -> i32 {
+pub fn vfs_unlink(dir: *mut VfsNode, name: *const c_char) -> i32 {
     if dir.is_null() || unsafe { (*dir).type_ } != VFS_DIRECTORY || name.is_null() {
         return -1;
     }
@@ -838,8 +825,7 @@ pub unsafe extern "C" fn vfs_unlink(dir: *mut VfsNode, name: *const c_char) -> i
 
 // ── Directory listing (was `listdir_vfs` in vfs_ops.c) ──────────────────
 
-#[no_mangle]
-pub unsafe extern "C" fn listdir_vfs(dir: *mut VfsNode) {
+pub fn listdir_vfs(dir: *mut VfsNode) {
     if dir.is_null() || unsafe { (*dir).type_ } != VFS_DIRECTORY {
         return;
     }
@@ -872,7 +858,7 @@ pub unsafe extern "C" fn listdir_vfs(dir: *mut VfsNode) {
 /// Walks up the mount tree (a mount's `host` may itself be another mount's
 /// target) so `/usr/bin` is reconstructed as `usrfs` → `binfs`.
 unsafe fn mount_host_path(host: *mut VfsNode, out: *mut c_char, max: usize, depth: i32) -> usize {
-    if host.is_null() || host == unsafe { vfs_root } || depth > 16 {
+    if host.is_null() || host == kernel_rust::vfs::root() as *mut VfsNode || depth > 16 {
         if max > 0 {
             unsafe { *out = 0 };
         }
@@ -928,8 +914,7 @@ unsafe fn append_cstr(dst: *mut c_char, cap: usize, p: usize, s: *const c_char) 
 /// Render the mount tree as /proc/mounts lines ("<src> <path> <fstype> rw 0 0").
 /// Our mounts have no backing device, so `<src>` repeats the filesystem type.
 /// Returns the number of bytes written (excluding the trailing NUL).
-#[no_mangle]
-pub unsafe extern "C" fn vfs_render_mounts(buf: *mut c_char, cap: i32) -> i32 {
+pub fn vfs_render_mounts(buf: *mut c_char, cap: i32) -> i32 {
     if buf.is_null() || cap <= 0 {
         return 0;
     }
@@ -1031,8 +1016,7 @@ unsafe fn mount_fstype_of(node: *mut VfsNode) -> *const c_char {
 }
 
 /// Fill a `cact_statfs_t` for the filesystem containing `node`.
-#[no_mangle]
-pub unsafe extern "C" fn vfs_fill_statfs(node: *mut VfsNode, buf: *mut CactStatfs) {
+pub fn vfs_fill_statfs(node: *mut VfsNode, buf: *mut CactStatfs) {
     if buf.is_null() {
         return;
     }

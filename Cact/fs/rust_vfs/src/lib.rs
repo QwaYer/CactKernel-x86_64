@@ -5,13 +5,13 @@
 //!
 //! This crate owns the mount table, symlinks, node lifetime and path
 //! resolution.  C filesystems are unchanged: they register through the C
-//! `vfs_ops_t` table and the core calls into them.  The exported `#[no_mangle]`
-//! symbols are the same ones `Cact/fs/vfs/vfs.c` used to define, so every C
-//! caller and the Rust `sched`/`rust_drm`/`rust_mm` externs bind as before.
+//! `vfs_ops_t` table and the core calls into them.  The C-visible symbols that
+//! `Cact/fs/vfs/vfs.c` used to define now live as thin thunks in `kernel_abi`,
+//! so every C caller and the Rust `sched`/`rust_drm`/`rust_mm` externs bind as
+//! before while this crate exposes plain `pub fn`s.
 //!
-//! This is the first stage of moving the VFS to Rust: it replaces the C core
-//! verbatim.  The dentry cache, inode/superblock split and mount tree grow on
-//! top of it without changing these symbols or the struct layouts.
+//! The dentry cache, inode/superblock split and mount tree grow on top of it
+//! without changing those symbols or the struct layouts.
 
 #![no_std]
 #![allow(non_camel_case_types)]
@@ -20,12 +20,12 @@
 pub mod abi;
 pub mod vfs_pure;
 
-mod addr;
-mod dcache;
-mod file;
-mod ops;
-mod pipe;
-mod sb;
-mod vfs;
+pub mod addr;
+pub mod dcache;
+pub mod file;
+pub mod ops;
+pub mod pipe;
+pub mod sb;
+pub mod vfs;
 
 pub use abi::*;
