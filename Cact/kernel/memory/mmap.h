@@ -20,14 +20,11 @@
 
 #define MAP_FAILED      ((void*)-1)
 
-/* mmap window.  The identity map is now confined to the boot reservation and
- * every frame is reached through the direct map (phase 5.4c), so a user mapping
- * anywhere in the user half is safe — these bounds are a layout choice, not a
- * shadowing constraint.  The window starts at 0x80000000 and runs to
- * MMAP_LIMIT; the SHM window and the user stack live in the upper part of that
- * range. */
-#define MMAP_BASE       0x80000000u
-#define MMAP_LIMIT      0xBF000000u
+/* The mmap VA window is [MMAP_BASE, MMAP_LIMIT) above 4 GiB — the low user
+ * range, the SHM window and the user stack all sit below it, and the kernel's
+ * MMIO window is in the gap.  The bounds live in `core/syscall/validate.h`,
+ * their one C definition (mirrored from `rust_mm`'s `ffi.rs`); this header does
+ * not redefine them, so including both is harmless. */
 
 #define MMAP_MAX_REGIONS  256
 

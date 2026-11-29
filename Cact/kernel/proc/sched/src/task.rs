@@ -549,18 +549,19 @@ pub fn init_scheduler() -> i32 {
     0
 }
 
-/// Highest mapped *user* VA below the mmap window, one page past it (the brk
+/// Highest mapped *user* VA in the low user region, one page past it (the brk
 /// start).  Returns 0 when nothing user-visible is mapped.
 ///
 /// A four-level walk: a page-table entry names a frame, and the kernel reaches
 /// frames through the direct map, so every table is entered via `vmm_p2v`.  The
-/// bound excludes the kernel's own entries — the image (`PML4[511]`), the direct
-/// map (`PML4[256]`) and the MMIO windows — which all sit at or above
-/// `0xBF00_0000`, and only `PAGE_USER` mappings are counted.
+/// bound cuts the walk off at `USER_STACK_LIMIT` (the user stack floor), which
+/// also excludes the kernel's own entries — the image (`PML4[511]`), the direct
+/// map (`PML4[256]`) and the MMIO windows — that all sit above it, and only
+/// `PAGE_USER` mappings are counted.
 pub(crate) fn calc_highest_mapped_va(pd: *mut u64) -> u32 {
     const PAGE_PS: u64 = 1 << 7;
     const ENTRY_MASK: u64 = !0xFFF;
-    const LIMIT: u64 = 0xBF00_0000;   /* MMAP_LIMIT */
+    const LIMIT: u64 = 0xBF00_0000;   /* USER_STACK_LIMIT (user stack floor) */
     if pd.is_null() {
         return 0;
     }

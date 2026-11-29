@@ -291,8 +291,8 @@ The PMM installs every **available** frame the **Multiboot2 memory map** reports
 0xBEFFF000  ├──────────────────────────┤  Per-process sigreturn trampoline page (syscall stub)
 0xB0000000  ├──────────────────────────┤  SHM ceiling (`SHM_VA_LIMIT`)
 0xA0000000  ├──────────────────────────┤  SHM base (`SHM_VA_BASE`)
-0x80000000  ├──────────────────────────┤  mmap window base (`MMAP_BASE`)
-            │       mmap regions ↓      │  up to 256 regions (`MMAP_LIMIT` = 0xBF000000)
+0x80000000  ├──────────────────────────┤  free low-user VA
+            │                          │  mmap window is above 4 GiB (`MMAP_BASE` .. `MMAP_LIMIT` = 96 TiB)
 0x18000000  ├──────────────────────────┤  ld.so / `PT_INTERP` (fixed base, kernel maps it at its link vaddr)
 0x10000000  ├──────────────────────────┤  libc (`CactLibc/libc.ld`)
 0x08000000  ├──────────────────────────┤  PIE image base (`USER_SPACE_START`); the brk heap grows above it
