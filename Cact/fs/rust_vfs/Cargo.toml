@@ -13,6 +13,7 @@ crate-type = ["lib"]
 [dependencies]
 cact_sync = { path = "../../kernel/sync" }
 cact_mm = { path = "../../kernel/memory/rust_mm" }
+kernel_rust = { path = "../../kernel/kernel_rust" }
 
 [profile.release]
 panic = "abort"

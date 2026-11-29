@@ -18,11 +18,6 @@ use cact_sync::{ProcMeta, TaskStruct};
 use crate::abi::*;
 use crate::vfs::{strlcpy, vfs_root, vfs_walk_path_follow};
 
-unsafe extern "C" {
-    fn printk(s: *const c_char);
-    fn cact_current_task_get() -> *mut TaskStruct;
-}
-
 // ── current process access ──────────────────────────────────────────────
 
 /// `current_task->proc`, or null when there is no running task.
@@ -30,7 +25,7 @@ unsafe fn current_proc() -> *mut ProcMeta {
     // SAFETY: the scheduler's per-CPU accessor returns this CPU's live task or
     // null; a non-null task's `proc` is either null or an owned `ProcMeta`.
     unsafe {
-        let t = cact_current_task_get();
+        let t = kernel_rust::sync::current_task() as *mut TaskStruct;
         if t.is_null() {
             return ptr::null_mut();
         }
@@ -49,9 +44,7 @@ pub unsafe extern "C" fn file_alloc(node: *mut VfsNode) -> *mut File {
     // null; we fully initialise it before returning it to the caller.
     let f = cact_mm::kmalloc(size_of::<File>()) as *mut File;
     if f.is_null() {
-        unsafe {
-            printk(b"vfs: cannot allocate file\n\0".as_ptr() as *const c_char);
-        }
+        kernel_rust::console::printk(b"vfs: cannot allocate file\n\0".as_ptr());
         return ptr::null_mut();
     }
     unsafe {
@@ -358,13 +351,7 @@ pub unsafe extern "C" fn vfs_fill_stat(node: *mut VfsNode, buf: *mut CactStat) {
 
 /// Wall-clock seconds since the Unix epoch, 0 when the RTC gave no date.
 fn now_epoch_secs() -> u64 {
-    // SAFETY: `rtc_epoch_sec` is a value-only C accessor of the RTC-derived
-    // wall clock; it reads no caller memory.
-    unsafe { rtc_epoch_sec() }
-}
-
-unsafe extern "C" {
-    fn rtc_epoch_sec() -> u64;
+    kernel_rust::net::rtc_epoch_sec()
 }
 
 /// Fill the rich `cact_statx_t` from a node.

@@ -33,13 +33,6 @@ const EAGAIN: i32 = 11;
 const EPIPE: i32 = 32;
 const SIGPIPE: u32 = 16; // 1 << 4, matches task.h
 
-unsafe extern "C" {
-    fn sched_sleep_ticks(ticks: u32);
-    fn task_signal(pid: u32, sig: u32);
-    fn validate_user_ptr(p: *const c_void, size: u32) -> i32;
-    fn cact_current_task_get() -> *mut TaskStruct;
-}
-
 struct Pipe {
     magic:      u32,
     buf:        [u8; PIPE_BUF_SIZE],
@@ -241,8 +234,8 @@ unsafe fn pipe_read(p: *mut Pipe, size: u32, buffer: *mut c_char) -> i32 {
                     return -EAGAIN;
                 }
                 cact_sync::mutex_unlock(&mut (*p).lock);
-                sched_sleep_ticks(1);
-                if validate_user_ptr(buffer as *const c_void, 1) == 0 {
+                kernel_rust::sync::sleep_ticks(1);
+                if !kernel_rust::user::validate_user_ptr(buffer as *const c_void, 1) {
                     return -1;
                 }
                 continue;
@@ -288,9 +281,9 @@ unsafe fn pipe_write(p: *mut Pipe, size: u32, buffer: *mut c_char) -> i32 {
         cact_sync::mutex_lock(&mut (*p).lock);
         if (*p).read_open == 0 {
             cact_sync::mutex_unlock(&mut (*p).lock);
-            let t = cact_current_task_get();
+            let t = kernel_rust::sync::current_task() as *mut TaskStruct;
             if !t.is_null() {
-                task_signal((*t).pid, SIGPIPE);
+                kernel_rust::sync::task_signal((*t).pid, SIGPIPE);
             }
             return -EPIPE;
         }
@@ -307,9 +300,9 @@ unsafe fn pipe_write(p: *mut Pipe, size: u32, buffer: *mut c_char) -> i32 {
 
             if (*p).read_open == 0 {
                 cact_sync::mutex_unlock(&mut (*p).lock);
-                let t = cact_current_task_get();
+                let t = kernel_rust::sync::current_task() as *mut TaskStruct;
                 if !t.is_null() {
-                    task_signal((*t).pid, SIGPIPE);
+                    kernel_rust::sync::task_signal((*t).pid, SIGPIPE);
                 }
                 return if written > 0 { written as i32 } else { -EPIPE };
             }
@@ -320,8 +313,11 @@ unsafe fn pipe_write(p: *mut Pipe, size: u32, buffer: *mut c_char) -> i32 {
                     return if written > 0 { written as i32 } else { -EAGAIN };
                 }
                 cact_sync::mutex_unlock(&mut (*p).lock);
-                sched_sleep_ticks(1);
-                if validate_user_ptr(buffer.add(written as usize) as *const c_void, 1) == 0 {
+                kernel_rust::sync::sleep_ticks(1);
+                if !kernel_rust::user::validate_user_ptr(
+                    buffer.add(written as usize) as *const c_void,
+                    1,
+                ) {
                     return if written > 0 { written as i32 } else { -1 };
                 }
                 continue;

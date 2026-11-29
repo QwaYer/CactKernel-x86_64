@@ -22,10 +22,6 @@ use cact_sync::mutex_t;
 
 use crate::abi::*;
 
-unsafe extern "C" {
-    fn printk(s: *const c_char);
-}
-
 /// Maximum directory depth tracked while resolving `..` physically.
 const MAX_PATH_DEPTH: usize = 64;
 
@@ -202,7 +198,7 @@ pub unsafe extern "C" fn vfs_init() {
         cact_sync::mutex_init(symlink_mutex());
         MOUNT_COUNT = 0;
         crate::dcache::reset();
-        printk(b"vfs: mount table + symlinks ready\n\0".as_ptr() as *const c_char);
+        kernel_rust::console::printk(b"vfs: mount table + symlinks ready\n\0".as_ptr());
     }
 }
 
@@ -861,9 +857,9 @@ pub unsafe extern "C" fn listdir_vfs(dir: *mut VfsNode) {
         for i in 0..MOUNT_COUNT {
             let m = &*ptr::addr_of!(MOUNT_TABLE[i]);
             if m.host == dir {
-                printk(b"  \0".as_ptr() as *const c_char);
-                printk(m.name.as_ptr());
-                printk(b"/\n\0".as_ptr() as *const c_char);
+                kernel_rust::console::printk(b"  \0".as_ptr());
+                kernel_rust::console::printk(m.name.as_ptr() as *const u8);
+                kernel_rust::console::printk(b"/\n\0".as_ptr());
             }
         }
         cact_sync::mutex_unlock(vfs_mutex());

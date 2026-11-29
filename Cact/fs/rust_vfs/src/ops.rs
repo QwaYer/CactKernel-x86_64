@@ -17,12 +17,6 @@ use crate::abi::*;
 use crate::file::vfs_fill_stat;
 use crate::vfs::finddir_vfs;
 
-unsafe extern "C" {
-    fn memfd_node_handle(node: *mut VfsNode) -> i32;
-    fn cact_current_task_get() -> *mut TaskStruct;
-    fn vfs_as_flush(owner: *mut c_void, ino: u32, off: u64, size: u64);
-}
-
 /// Flush a file-backed mapping's page-cache range, called on munmap.  Resolves
 /// the fd to its node and flushes `(node->priv, node->inode)`.
 #[no_mangle]
@@ -32,7 +26,7 @@ pub unsafe extern "C" fn vfs_as_flush_fd(fd: i32, off: u32, size: u32) {
     }
     // SAFETY: reads the current task's fd table and the node behind the fd.
     unsafe {
-        let t = cact_current_task_get();
+        let t = kernel_rust::sync::current_task() as *mut TaskStruct;
         if t.is_null() {
             return;
         }
@@ -53,7 +47,7 @@ pub unsafe extern "C" fn vfs_as_flush_fd(fd: i32, off: u32, size: u32) {
         if node.is_null() {
             return;
         }
-        vfs_as_flush((*node).priv_, (*node).inode, off as u64, size as u64);
+        crate::addr::vfs_as_flush((*node).priv_, (*node).inode, off as u64, size as u64);
     }
 }
 
@@ -269,7 +263,7 @@ pub unsafe extern "C" fn vfs_mmap_resolve(
     // SAFETY: the scheduler accessor returns this CPU's task or null; `proc`
     // and its `fds` table are owned by that task.
     unsafe {
-        let t = cact_current_task_get();
+        let t = kernel_rust::sync::current_task() as *mut TaskStruct;
         if t.is_null() {
             return -1;
         }
@@ -304,7 +298,7 @@ pub unsafe extern "C" fn vfs_mmap_resolve(
             }
         }
 
-        let h = memfd_node_handle(node);
+        let h = kernel_rust::fs::memfd_node_handle(node as *mut c_void);
         if h > 0 {
             *backing_out = h;
             *obj_off_out = off;
@@ -463,7 +457,7 @@ pub unsafe extern "C" fn vfs_check_perm(node: *mut VfsNode, perm: u32) -> i32 {
             return 0;
         }
 
-        let t = cact_current_task_get();
+        let t = kernel_rust::sync::current_task() as *mut TaskStruct;
         // Kernel tasks bypass permission checks.
         if t.is_null() || (*t).is_kernel != 0 {
             return 0;

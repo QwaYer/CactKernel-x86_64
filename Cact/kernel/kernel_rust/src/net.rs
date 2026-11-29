@@ -23,6 +23,13 @@ pub fn ktime_busy_wait_us(us: u64) {
     unsafe { sys::ktime_busy_wait_us(us) };
 }
 
+/// Wall-clock seconds since the Unix epoch (`rtc_epoch_sec`); 0 when the RTC
+/// gave no date.
+pub fn rtc_epoch_sec() -> u64 {
+    // SAFETY: a value-only accessor of the RTC-derived wall clock.
+    unsafe { sys::rtc_epoch_sec() }
+}
+
 /// Receive up to `buf.len()` bytes from TCP socket `sock`; returns the count,
 /// or a negative value on error.  `max_len` is clamped to `u16`.
 pub fn tcp_recv(sock: i32, buf: &mut [u8]) -> i32 {

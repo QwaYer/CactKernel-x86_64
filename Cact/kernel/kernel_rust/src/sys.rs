@@ -56,6 +56,7 @@ extern "C" {
     pub fn timer_ticks_get() -> u32;
     pub fn ktime_get_usec() -> u64;
     pub fn ktime_busy_wait_us(us: u64);
+    pub fn rtc_epoch_sec() -> u64;
     pub fn tcp_recv(sock: i32, buf: *mut u8, max_len: u16) -> i32;
 
     // ---- C-visible state whose storage lives in `kernel_abi` ------------
@@ -91,10 +92,13 @@ extern "C" {
     pub fn memfd_truncate(handle: c_int, size: u64) -> c_int;
     pub fn memfd_close(handle: c_int) -> c_int;
     pub fn memfd_ref(handle: c_int) -> c_int;
+    pub fn memfd_read(handle: c_int, off: u64, buf: *mut u8, size: u32) -> c_int;
+    pub fn memfd_write(handle: c_int, off: u64, buf: *const u8, size: u32) -> c_int;
     pub fn memfd_get_page(handle: c_int, idx: u32) -> *mut c_void;
     pub fn memfd_size(handle: c_int) -> i64;
     pub fn memfd_fd_handle(fd: c_int) -> c_int;
     pub fn memfd_vnode_from_handle(handle: c_int, name: *const u8, size: u32) -> *mut c_void;
+    pub fn memfd_node_handle(node: *mut c_void) -> c_int;
 
     // ---- eventfd (fs/eventfd/eventfd.c) ---------------------------------
     pub fn eventfd_node_get(fd: c_int, out: *mut *mut c_void) -> c_int;

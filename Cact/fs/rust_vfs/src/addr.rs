@@ -74,17 +74,6 @@ static mut AS_OBJECTS: u32 = 0;
 static mut AS_POPULATES: u32 = 0;
 static mut AS_FLUSHES: u32 = 0;
 
-unsafe extern "C" {
-    fn memfd_create(name: *const u8, name_len: u32, flags: i32) -> i32;
-    fn memfd_ref(handle: i32) -> i32;
-    fn memfd_close(handle: i32) -> i32;
-    fn memfd_read(handle: i32, off: u64, buf: *mut u8, size: u32) -> i32;
-    fn memfd_write(handle: i32, off: u64, buf: *const u8, size: u32) -> i32;
-    fn memfd_truncate(handle: i32, new_size: u64) -> i32;
-    fn memfd_size(handle: i32) -> i64;
-    fn memfd_get_page(handle: i32, idx: u32) -> *mut u8;
-}
-
 /// # Safety
 ///
 /// `bm` must point to a bitmap covering page index `i`.
@@ -180,11 +169,11 @@ unsafe fn as_of(owner: *mut c_void, ino: u32) -> *mut AddrSpace {
         if idx == AS_COUNT && AS_COUNT >= AS_MAX {
             return ptr::null_mut();
         }
-        let h = memfd_create(ptr::null(), 0, 0);
+        let h = kernel_rust::fs::memfd_create(ptr::null(), 0, 0);
         if h <= 0 {
             return ptr::null_mut();
         }
-        memfd_ref(h);
+        kernel_rust::fs::memfd_ref(h);
         let a = &mut *ptr::addr_of_mut!(AS[idx]);
         a.used = true;
         a.owner = owner;
@@ -247,9 +236,9 @@ pub unsafe extern "C" fn vfs_as_setsize(owner: *mut c_void, ino: u32, size: u64)
     // SAFETY: `a` is live.
     unsafe {
         if size > (*a).size {
-            let cur = memfd_size((*a).mfd);
+            let cur = kernel_rust::fs::memfd_size((*a).mfd);
             if (size as i64) > cur {
-                memfd_truncate((*a).mfd, size);
+                kernel_rust::fs::memfd_truncate((*a).mfd, size);
             }
         }
         (*a).size = size;
@@ -284,10 +273,10 @@ unsafe fn populate(a: *mut AddrSpace, off: u64, size: u32) {
             if let Some(rfn) = (*a).rfn {
                 // Ensure the frame exists, then let the filesystem fill it.
                 let need = ((p + 1) * PAGE) as u64;
-                if (need as i64) > memfd_size(h) {
-                    memfd_truncate(h, need);
+                if (need as i64) > kernel_rust::fs::memfd_size(h) {
+                    kernel_rust::fs::memfd_truncate(h, need);
                 }
-                let page = memfd_get_page(h, p as u32);
+                let page = kernel_rust::fs::memfd_get_page(h, p as u32);
                 if !page.is_null() {
                     rfn((*a).owner, (*a).ino, (p * PAGE) as u64, PAGE as u32, page as *mut c_char);
                 }
@@ -323,7 +312,7 @@ pub unsafe extern "C" fn vfs_as_read(
     let n = if (size as u64) > fsz - off { (fsz - off) as u32 } else { size };
     unsafe { populate(a, off, n) };
     // SAFETY: `a` is live and `buf` is the caller's buffer.
-    unsafe { memfd_read((*a).mfd, off, buf as *mut u8, n) }
+    unsafe { kernel_rust::fs::memfd_read((*a).mfd, off, buf as *mut u8, n) }
 }
 
 #[no_mangle]
@@ -342,7 +331,7 @@ pub unsafe extern "C" fn vfs_as_write(
         return -1;
     }
     // SAFETY: `a` is live.
-    let w = unsafe { memfd_write((*a).mfd, off, buf as *const u8, size) };
+    let w = unsafe { kernel_rust::fs::memfd_write((*a).mfd, off, buf as *const u8, size) };
     if w <= 0 {
         return w;
     }
@@ -387,9 +376,9 @@ pub unsafe extern "C" fn vfs_as_truncate(owner: *mut c_void, ino: u32, length: u
         // No fixed size ceiling here: the memfd behind the object grows to
         // whatever `MEMFD_PAGES_MAX` (the PMM's own frame ceiling) allows.
         if length > (*a).size {
-            memfd_truncate((*a).mfd, length);
+            kernel_rust::fs::memfd_truncate((*a).mfd, length);
         } else {
-            memfd_truncate((*a).mfd, length);
+            kernel_rust::fs::memfd_truncate((*a).mfd, length);
         }
         (*a).size = length;
     }
@@ -422,7 +411,7 @@ pub unsafe extern "C" fn vfs_as_flush(owner: *mut c_void, ino: u32, off: u64, si
             }
             let page_off = (p * PAGE) as u64;
             let chunk = core::cmp::min(PAGE as u64, fsz - page_off) as u32;
-            let page = memfd_get_page((*a).mfd, p as u32);
+            let page = kernel_rust::fs::memfd_get_page((*a).mfd, p as u32);
             if !page.is_null() {
                 wfn((*a).owner, (*a).ino, page_off, chunk, page as *mut c_char);
             }
@@ -498,7 +487,7 @@ pub unsafe extern "C" fn vfs_as_release(owner: *mut c_void, ino: u32) {
                     vfs_as_flush(owner, ino, 0, a.size);
                 }
                 if a.mfd > 0 {
-                    memfd_close(a.mfd);
+                    kernel_rust::fs::memfd_close(a.mfd);
                     a.mfd = 0;
                 }
                 // The mirror bitmaps belong to this entry; give them back so a

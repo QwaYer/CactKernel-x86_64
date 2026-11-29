@@ -43,6 +43,20 @@ pub fn memfd_ref(handle: c_int) -> c_int {
     unsafe { sys::memfd_ref(handle) }
 }
 
+/// Read `size` bytes at `off` from a memfd into `buf`; the byte count, or a
+/// negative error.  `buf` must be writable for `size` bytes.
+pub fn memfd_read(handle: c_int, off: u64, buf: *mut u8, size: u32) -> c_int {
+    // SAFETY: `handle` names a live memfd and `buf` a `size`-byte buffer.
+    unsafe { sys::memfd_read(handle, off, buf, size) }
+}
+
+/// Write `size` bytes at `off` from `buf` into a memfd; the byte count, or a
+/// negative error.  `buf` must be readable for `size` bytes.
+pub fn memfd_write(handle: c_int, off: u64, buf: *const u8, size: u32) -> c_int {
+    // SAFETY: `handle` names a live memfd and `buf` a `size`-byte buffer.
+    unsafe { sys::memfd_write(handle, off, buf, size) }
+}
+
 /// Kernel-visible base of frame `idx` of a memfd, or null when out of range.
 pub fn memfd_get_page(handle: c_int, idx: u32) -> *mut c_void {
     // SAFETY: `handle` names a live memfd the caller owns.
@@ -66,4 +80,11 @@ pub fn memfd_fd_handle(fd: c_int) -> c_int {
 pub fn memfd_vnode_from_handle(handle: c_int, name: *const u8, size: u32) -> *mut c_void {
     // SAFETY: `handle` names a live memfd and `name` is a NUL-terminated string.
     unsafe { sys::memfd_vnode_from_handle(handle, name, size) }
+}
+
+/// The memfd handle behind a VFS node, or a negative error when `node` is not a
+/// memfd.  `node` must be a live vfs node.
+pub fn memfd_node_handle(node: *mut c_void) -> c_int {
+    // SAFETY: `node` is a live vfs node the caller owns.
+    unsafe { sys::memfd_node_handle(node) }
 }
