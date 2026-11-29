@@ -12,8 +12,13 @@
 //!
 //! The dentry cache, inode/superblock split and mount tree grow on top of it
 //! without changing those symbols or the struct layouts.
+//!
+//! The crate is free of `unsafe`: every raw-pointer access goes through
+//! `kernel_rust` (the graph's one `unsafe` crate), the C-ABI entry points live
+//! in `kernel_abi`, and this crate forbids `unsafe` outright.
 
 #![no_std]
+#![forbid(unsafe_code)]
 #![allow(non_camel_case_types)]
 #![allow(non_snake_case)]
 
