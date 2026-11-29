@@ -39,6 +39,17 @@ uint32_t cact_mmio_window_base(void);               /* rust_mm: pmm.rs */
 #define KERNEL_MMIO_WINDOW_SIZE (256u * PAGE_SIZE)  /* 1 MB */
 
 /*
+ * Top of the kernel direct map: one PDPT, the whole physical address space a
+ * PC firmware can place a device BAR in (rust_mm paging.rs, `build_kernel_map`;
+ * keep the two in step).  The direct map spans *device* space as well as RAM —
+ * the hole `[ram_end, 4 GiB)` and everything above the top of RAM, where the
+ * 64-bit BAR window sits — so a BAR above 4 GiB is dereferenceable as
+ * `vmm_p2v(phys)` under any CR3.  A device address at or above this limit is
+ * not mapped: callers refuse it rather than fault on the first register read.
+ */
+#define KERNEL_DIRECT_MAP_LIMIT (512ull << 30)
+
+/*
  * Heap window.  The heap allocator starts right after the hard-reserved
  * low-memory zone so kmalloc() never overlaps kernel-reserved pages.
  *

@@ -42,9 +42,11 @@ pub const MEM_START: u32 = 0x0010_0000;
 /// 32-bit hole is device MMIO.
 pub const PCI_HOLE_START: u32 = 0xC000_0000;
 
-/// End of the 32-bit physical address space.  The PMM no longer caps at it, but
-/// the direct map treats `[ram_end, 4 GiB)` as device space (uncached), and the
-/// low PCI hole ends here on every ACPI/PC machine.
+/// End of the 32-bit physical address space.  The PMM no longer caps at it:
+/// the direct map caches RAM (low and high) and treats device space — the hole
+/// `[ram_end, 4 GiB)` and everything above the top of RAM, where a 64-bit BAR
+/// window sits — as uncached, and the low PCI hole ends here on every ACPI/PC
+/// machine.
 pub const LOW_MEM_END: u64 = 0x1_0000_0000;
 
 /// Sanity cap on a single object's frame-array length (memfd/GEM, address

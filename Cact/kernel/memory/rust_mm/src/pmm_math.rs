@@ -88,3 +88,17 @@ pub const fn mmio_window_base(ram_end: u64, hole_start: u64) -> u64 {
     let base = if ram_end > hole_start { ram_end } else { hole_start };
     (base + (ALIGN - 1)) & !(ALIGN - 1)
 }
+
+/// True when physical address `phys` is *device space* rather than memory.
+///
+/// Device space is the hole between the top of low RAM (`ram_end`) and the
+/// 4 GiB boundary, plus everything at or above the top of RAM (`ram_top`) —
+/// which is where firmware places the 64-bit BAR window once it remaps RAM past
+/// 4 GiB.  The direct map installs exactly these pages uncached, so a device
+/// register read is never served from cache and a RAM page is never forced
+/// through to a device.  A machine with no RAM above the hole passes
+/// `ram_top == low_mem_end`, and then everything from `ram_end` up is device
+/// space.
+pub const fn is_device_space(phys: u64, ram_end: u64, ram_top: u64, low_mem_end: u64) -> bool {
+    phys >= ram_end && (phys < low_mem_end || phys >= ram_top)
+}

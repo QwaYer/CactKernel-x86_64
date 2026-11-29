@@ -197,11 +197,12 @@ int pci_msix_table_map(pci_device_t *dev,
     /* The table is a device BAR.  It is reached through the direct map
      * (PML4[256]), which every address space shares and which maps device space
      * uncached, so the IRQ handler touches it under any CR3 — no per-process or
-     * kernel-only mapping is involved.  The direct map currently spans the low
-     * 4 GiB. */
+     * kernel-only mapping is involved.  The direct map spans the whole physical
+     * address space a device can assert (KERNEL_DIRECT_MAP_LIMIT), so a 64-bit
+     * BAR above 4 GiB is mapped like any other. */
     uint64_t page_end = (table_end + 0xFFF) & ~0xFFFULL;
-    if (page_end > 0x100000000ULL) {
-        pr_warn("%s: table above 4 GiB not mappable\n", "msi-x");
+    if (page_end > KERNEL_DIRECT_MAP_LIMIT) {
+        pr_warn("%s: table beyond the direct map\n", "msi-x");
         return -1;
     }
 
@@ -227,7 +228,7 @@ int pci_msix_pba_map(pci_device_t *dev,
     if (bar->is_io || !bar->base) return -1;
 
     uint64_t pba_addr = bar->base + pba_offset;
-    if (pba_addr >= 0x100000000ULL) return -1;
+    if (pba_addr >= KERNEL_DIRECT_MAP_LIMIT) return -1;
 
     /* See pci_msix_table_map: the PBA is device memory, reached through the
      * shared direct map. */

@@ -16,6 +16,7 @@
 use crate::ffi::*;
 use crate::safe::kprint_str;
 use crate::pmm::kalloc;
+use crate::pmm_math;
 use kernel_rust::cell::KCell;
 use kernel_rust::mem::free_page;
 use kernel_rust::ptr;
@@ -449,16 +450,23 @@ fn build_kernel_map() {
     // `0 < 512`, so this PDPT entry is in bounds.
     ptr::write(entry(pdpt_low, 0), v2p(pd_low) | PAGE_PRESENT as u64 | PAGE_RW as u64);
 
-    // Direct map: every managed physical address at `DIRECT_MAP_BASE`, so the
-    // kernel can address a frame — or a device register — without an alias in
-    // the low (user) half.  The low four 1 GiB windows use the static tables;
-    // any RAM above 4 GiB gets a page directory from `kalloc` (whose frames live
-    // below the low RAM top, already covered by the direct map in force).
+    // Direct map: every physical address the machine can put something at, so
+    // the kernel can address a frame — or a device register — without an alias
+    // in the low (user) half.  It spans one whole PDPT — `TABLE_ENTRIES`
+    // windows of 1 GiB, 512 GiB — rather than RAM alone, because firmware places
+    // the 64-bit BAR window *above* the RAM it remapped past 4 GiB, and a driver
+    // reaches its BAR as a physical address through `vmm_p2v()` without a
+    // mapping of its own (see the module ABI).  The low four 1 GiB windows use
+    // the static tables; every window above them gets a page directory from
+    // `kalloc` (whose frames live below the low RAM top, already covered by the
+    // direct map in force).
     let pd_direct = PD_DIRECT.as_ptr().cast::<u64>();
     let pdpt_direct = PDPT_DIRECT.as_ptr().cast::<u64>();
-    let map_end = core::cmp::max(LOW_MEM_END, crate::pmm::max_ram_addr());
-    let windows_needed =
-        (((map_end + (1u64 << 30) - 1) >> 30) as usize).min(TABLE_ENTRIES);
+    // Cached up to the top of RAM, uncached above it: device space — the hole
+    // between RAM and 4 GiB, and everything from the last RAM frame upward — must
+    // not be cached, or a register read would be served from cache.
+    let ram_top = core::cmp::max(LOW_MEM_END, crate::pmm::max_ram_addr());
+    let windows_needed = TABLE_ENTRIES;
     for w in 0..windows_needed {
         let table: *mut u64 = if w < 4 {
             // `w < 4`, so `w` tables into the static array is in bounds.
@@ -472,14 +480,8 @@ fn build_kernel_map() {
         };
         for slot in 0..TABLE_ENTRIES {
             let phys = (w * TABLE_ENTRIES + slot) as u64 * LARGE_PAGE_SIZE as u64;
-            // Device space — the 32-bit PCI hole — must not be cached, or a
-            // register read would be served from cache.  Above 4 GiB the map is
-            // RAM again.
-            let cache = if phys >= ram_end && phys < LOW_MEM_END {
-                PAGE_PCD | PAGE_PWT
-            } else {
-                0
-            };
+            let device = pmm_math::is_device_space(phys, ram_end, ram_top, LOW_MEM_END);
+            let cache = if device { PAGE_PCD | PAGE_PWT } else { 0 };
             // `table` is a live 512-entry table (static, or a fresh
             // kalloc'd frame) and `slot < 512`, so this write is in bounds.
             ptr::write(

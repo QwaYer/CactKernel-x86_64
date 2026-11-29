@@ -43,7 +43,9 @@ static FIRST_AVAILABLE_PAGE: KCell<u64> = KCell::new(0);
 static RAM_END: KCell<u64> = KCell::new(PCI_HOLE_START as u64);
 
 /// Highest physical address the boot map calls available (below or above
-/// 4 GiB).  The direct map has to cover it; 0 when the map yielded nothing.
+/// 4 GiB) — the top of RAM.  The direct map caches RAM up to it and maps
+/// everything above it uncached, as device space; 0 when the map yielded
+/// nothing.
 static MAX_RAM_ADDR: KCell<u64> = KCell::new(0);
 
 /// Base VA of the kernel's fixed MMIO windows (ACPI temp map, PCIe ECAM).
@@ -57,8 +59,9 @@ pub(crate) fn ram_end() -> u64 {
     RAM_END.get()
 }
 
-/// Highest available physical address; 0 before `init_memory_manager`, or when
-/// the boot map was empty.
+/// Highest available physical address — the top of RAM.  The direct map marks
+/// RAM below it cached and everything at or above it uncached (device space);
+/// 0 before `init_memory_manager`, or when the boot map was empty.
 pub(crate) fn max_ram_addr() -> u64 {
     MAX_RAM_ADDR.get()
 }

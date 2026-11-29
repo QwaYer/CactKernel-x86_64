@@ -34,11 +34,12 @@ static int xhci_pci_probe(pci_device_t *pdev) {
         pci_bar_t *bar = &pdev->bars[i];
         if (!bar->is_io && bar->base) {
             /* MMIO is reached through the direct map, which every address space
-             * shares and which maps device space uncached.  It currently spans
-             * the low 4 GiB, so a BAR decoded above that is refused rather than
-             * truncated. */
-            if (bar->base >= 0x100000000ULL) {
-                pr_warn("%s: BAR%d above 4 GiB (0x%llx) not supported\n",
+             * shares and which maps device space uncached.  It spans the whole
+             * physical address space a device can assert, so a 64-bit BAR above
+             * 4 GiB is used as it is; beyond the map there is nothing to
+             * dereference. */
+            if (bar->base >= KERNEL_DIRECT_MAP_LIMIT) {
+                pr_warn("%s: BAR%d beyond the direct map (0x%llx)\n",
                         "xhci", i, (unsigned long long)bar->base);
                 return -1;
             }
