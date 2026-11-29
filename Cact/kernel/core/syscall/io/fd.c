@@ -58,6 +58,9 @@ int unix_sock_set_nonblock(vfs_node_t *node, int on);
 #ifndef EMFILE
 #define EMFILE  24
 #endif
+#ifndef ESPIPE
+#define ESPIPE  29
+#endif
 
 file_t *_get_file(int fd) {
     if (!current_task || !current_task->proc) return 0;
@@ -224,6 +227,14 @@ static sysret_t _fdctl_handle(file_t *f, int fd, uint32_t cmd, void *arg) {
             }
             return -1;
         }
+
+        // Only a regular file or block device has an offset to move.  A pipe,
+        // socket or character device is not seekable: returning success here
+        // (the generic arithmetic below) made a caller that *probes* lseek —
+        // tar's skip above all — believe the fd was a regular file, so it
+        // skipped data that was never consumed and desynced the stream.
+        if (f->node->type != VFS_FILE && f->node->type != VFS_BLOCKDEVICE)
+            return -ESPIPE;
 
         switch (a.whence) {
         case 0: // SEEK_SET
