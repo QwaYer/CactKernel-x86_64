@@ -19,6 +19,12 @@
 
 zstd_includes = include_directories('.', 'common', 'compress', 'decompress')
 
+# Vendored zstd: `HUF_isSorted` and `ZSTD_isAligned` are referenced only from
+# zstd's own `assert()`, which this non-debug import compiles out, so clang
+# reports them as unused.  Suppress the warning here instead of touching the
+# unmodified imported sources.
+zstd_c_args = kernel_c_args + ['-Wno-unused-function']
+
 kernel_libs += static_library('cact_zstd',
   files(
     'common/debug.c',
@@ -48,4 +54,4 @@ kernel_libs += static_library('cact_zstd',
   ),
   include_directories: [zstd_includes, cact_includes],
   implicit_include_directories: false,
-  c_args: kernel_c_args)
+  c_args: zstd_c_args)
