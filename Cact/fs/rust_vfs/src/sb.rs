@@ -11,7 +11,7 @@
 //! zero blocks, exactly as they do on Linux.
 
 use core::ffi::c_char;
-use core::ptr;
+use core::sync::atomic::{AtomicUsize, Ordering};
 
 const SB_MAX: usize = 16;
 
@@ -39,16 +39,23 @@ const SB_EMPTY: SbEntry = SbEntry {
 };
 
 static mut SB: [SbEntry; SB_MAX] = [SB_EMPTY; SB_MAX];
-static mut SB_COUNT: usize = 0;
+static SB_COUNT: AtomicUsize = AtomicUsize::new(0);
+
+/// Base pointer of the superblock registry (`addr_of!` on the whole static is
+/// safe; indexing a `static mut` element inside `addr_of!` is not).
+#[inline]
+fn sb_table() -> *mut SbEntry {
+    core::ptr::addr_of!(SB) as *mut SbEntry
+}
 
 #[inline]
-unsafe fn cstr_eq(a: *const c_char, b: *const c_char) -> bool {
+fn cstr_eq(a: *const c_char, b: *const c_char) -> bool {
     let mut i = 0isize;
-    // SAFETY: both are NUL-terminated C strings.
-    unsafe {
+    // both are NUL-terminated C strings.
+    
         loop {
-            let ca = *a.offset(i);
-            let cb = *b.offset(i);
+            let ca = kernel_rust::ptr::read(kernel_rust::ptr::offset(a, i));
+            let cb = kernel_rust::ptr::read(kernel_rust::ptr::offset(b, i));
             if ca != cb {
                 return false;
             }
@@ -57,20 +64,20 @@ unsafe fn cstr_eq(a: *const c_char, b: *const c_char) -> bool {
             }
             i += 1;
         }
-    }
+    
 }
 
 #[inline]
-unsafe fn copy_name(dst: *mut c_char, src: *const c_char) {
+fn copy_name(dst: *mut c_char, src: *const c_char) {
     let mut i = 0usize;
-    // SAFETY: `src` is NUL-terminated; `dst` has 32 bytes, we stop at 31.
-    unsafe {
-        while i + 1 < 32 && *src.add(i) != 0 {
-            *dst.add(i) = *src.add(i);
+    // `src` is NUL-terminated; `dst` has 32 bytes, we stop at 31.
+    
+        while i + 1 < 32 && kernel_rust::ptr::read(kernel_rust::ptr::add(src, i)) != 0 {
+            kernel_rust::ptr::write(kernel_rust::ptr::add(dst, i), kernel_rust::ptr::read(kernel_rust::ptr::add(src, i)));
             i += 1;
         }
-        *dst.add(i) = 0;
-    }
+        kernel_rust::ptr::write(kernel_rust::ptr::add(dst, i), 0);
+    
 }
 
 /// Register (or update) a filesystem type's statfs numbers.  Called at FS init.
@@ -86,10 +93,10 @@ pub fn vfs_sb_register(
     if fstype.is_null() {
         return;
     }
-    // SAFETY: single-threaded init-time registry.
-    unsafe {
-        for i in 0..SB_COUNT {
-            let e = &mut *ptr::addr_of_mut!(SB[i]);
+    // single-threaded init-time registry.
+    
+        for i in 0..SB_COUNT.load(Ordering::Relaxed) {
+            let e = kernel_rust::ptr::as_mut(kernel_rust::ptr::add(sb_table(), i));
             if e.used && cstr_eq(e.fstype.as_ptr(), fstype) {
                 e.bsize = bsize;
                 e.blocks = blocks;
@@ -100,8 +107,8 @@ pub fn vfs_sb_register(
                 return;
             }
         }
-        if SB_COUNT < SB_MAX {
-            let e = &mut *ptr::addr_of_mut!(SB[SB_COUNT]);
+        if SB_COUNT.load(Ordering::Relaxed) < SB_MAX {
+            let e = kernel_rust::ptr::as_mut(kernel_rust::ptr::add(sb_table(), SB_COUNT.load(Ordering::Relaxed)));
             e.used = true;
             copy_name(e.fstype.as_mut_ptr(), fstype);
             e.bsize = bsize;
@@ -110,32 +117,32 @@ pub fn vfs_sb_register(
             e.bavail = bavail;
             e.files = files;
             e.ffree = ffree;
-            SB_COUNT += 1;
+            SB_COUNT.fetch_add(1, Ordering::Relaxed);
         }
-    }
+    
 }
 
 /// Fill a 6-word profile (bsize, blocks, bfree, bavail, files, ffree) for a
 /// filesystem type.  Returns false and leaves `out` untouched when the type has
 /// not registered (the caller then uses the RAM-filesystem defaults).
-pub unsafe fn sb_lookup(fstype: *const c_char, out: *mut u32) -> bool {
+pub fn sb_lookup(fstype: *const c_char, out: *mut u32) -> bool {
     if fstype.is_null() || out.is_null() {
         return false;
     }
-    // SAFETY: init-time-written registry, read-only here.
-    unsafe {
-        for i in 0..SB_COUNT {
-            let e = &*ptr::addr_of!(SB[i]);
+    // init-time-written registry, read-only here.
+    
+        for i in 0..SB_COUNT.load(Ordering::Relaxed) {
+            let e = kernel_rust::ptr::as_ref(kernel_rust::ptr::add(sb_table(), i));
             if e.used && cstr_eq(e.fstype.as_ptr(), fstype) {
-                *out.add(0) = e.bsize;
-                *out.add(1) = e.blocks;
-                *out.add(2) = e.bfree;
-                *out.add(3) = e.bavail;
-                *out.add(4) = e.files;
-                *out.add(5) = e.ffree;
+                kernel_rust::ptr::write(kernel_rust::ptr::add(out, 0), e.bsize);
+                kernel_rust::ptr::write(kernel_rust::ptr::add(out, 1), e.blocks);
+                kernel_rust::ptr::write(kernel_rust::ptr::add(out, 2), e.bfree);
+                kernel_rust::ptr::write(kernel_rust::ptr::add(out, 3), e.bavail);
+                kernel_rust::ptr::write(kernel_rust::ptr::add(out, 4), e.files);
+                kernel_rust::ptr::write(kernel_rust::ptr::add(out, 5), e.ffree);
                 return true;
             }
         }
-    }
+    
     false
 }

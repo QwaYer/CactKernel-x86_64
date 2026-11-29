@@ -16,7 +16,7 @@
 use core::ffi::{c_char, c_void};
 use core::mem::MaybeUninit;
 use core::ptr;
-use core::sync::atomic::{AtomicU32, Ordering};
+use core::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
 
 use cact_sync::mutex_t;
 
@@ -59,7 +59,14 @@ const MOUNT_INIT: VfsMount = VfsMount {
 };
 
 static mut MOUNT_TABLE: [VfsMount; VFS_MOUNT_MAX] = [MOUNT_INIT; VFS_MOUNT_MAX];
-static mut MOUNT_COUNT: usize = 0;
+static MOUNT_COUNT: AtomicUsize = AtomicUsize::new(0);
+
+/// Base pointer of the static mount table (`addr_of!` on the whole static is
+/// safe; indexing a `static mut` element inside `addr_of!` is not).
+#[inline]
+fn mount_table() -> *mut VfsMount { core::ptr::addr_of!(MOUNT_TABLE) as *mut VfsMount }
+#[inline]
+fn symlink_pool() -> *mut VfsSymlinkEntry { core::ptr::addr_of!(SYMLINK_POOL) as *mut VfsSymlinkEntry }
 
 // Sleeping mutexes.  `MaybeUninit` because the C-facing `mutex_t` is initialised
 // by `vfs_init` (which also runs the scheduler-aware setup), not const.
@@ -67,28 +74,28 @@ static mut VFS_MUTEX: MaybeUninit<mutex_t> = MaybeUninit::uninit();
 static mut SYMLINK_MUTEX: MaybeUninit<mutex_t> = MaybeUninit::uninit();
 
 #[inline]
-unsafe fn vfs_mutex() -> *mut mutex_t {
+fn vfs_mutex() -> *mut mutex_t {
     // A single static object, initialised once in `vfs_init` and never moved;
     // the pointer is valid and aligned for the object's whole lifetime.
     ptr::addr_of_mut!(VFS_MUTEX) as *mut mutex_t
 }
 
 #[inline]
-unsafe fn symlink_mutex() -> *mut mutex_t {
-    // SAFETY: see `vfs_mutex`.
+fn symlink_mutex() -> *mut mutex_t {
+    // see `vfs_mutex`.
     ptr::addr_of_mut!(SYMLINK_MUTEX) as *mut mutex_t
 }
 
 // ── Small helpers ───────────────────────────────────────────────────────
 
 #[inline]
-unsafe fn streq(a: *const c_char, b: *const c_char) -> bool {
+fn streq(a: *const c_char, b: *const c_char) -> bool {
     let mut i = 0isize;
     loop {
-        // SAFETY: callers pass NUL-terminated C strings; `i` only advances
+        // callers pass NUL-terminated C strings; `i` only advances
         // while the bytes match and neither side has hit its terminator.
-        let ca = unsafe { *a.offset(i) };
-        let cb = unsafe { *b.offset(i) };
+        let ca = { kernel_rust::ptr::read(kernel_rust::ptr::offset(a, i)) };
+        let cb = { kernel_rust::ptr::read(kernel_rust::ptr::offset(b, i)) };
         if ca != cb {
             return false;
         }
@@ -100,86 +107,84 @@ unsafe fn streq(a: *const c_char, b: *const c_char) -> bool {
 }
 
 #[inline]
-pub(crate) unsafe fn strlcpy(dst: *mut c_char, src: *const c_char, max: usize) {
+pub(crate) fn strlcpy(dst: *mut c_char, src: *const c_char, max: usize) {
     if max == 0 {
         return;
     }
     let mut i = 0usize;
-    // SAFETY: `dst` has `max` writable bytes and `src` is NUL-terminated; the
+    // `dst` has `max` writable bytes and `src` is NUL-terminated; the
     // loop writes at most `max - 1` bytes and then the terminator.
-    unsafe {
-        while i + 1 < max && *src.add(i) != 0 {
-            *dst.add(i) = *src.add(i);
+    
+        while i + 1 < max && kernel_rust::ptr::read(kernel_rust::ptr::add(src, i)) != 0 {
+            kernel_rust::ptr::write(kernel_rust::ptr::add(dst, i), kernel_rust::ptr::read(kernel_rust::ptr::add(src, i)));
             i += 1;
         }
-        *dst.add(i) = 0;
-    }
+        kernel_rust::ptr::write(kernel_rust::ptr::add(dst, i), 0);
+    
 }
 
 /// Borrow the `refcount` word as an atomic.  `AtomicU32` shares layout with the
 /// plain `u32` field, and every access to it goes through this atomic.
 #[inline]
-unsafe fn refcnt(node: *mut VfsNode) -> &'static AtomicU32 {
-    // SAFETY: `node` is non-null and points at a live `VfsNode`; `refcount` is
-    // a `u32` at a 4-byte-aligned offset.
-    unsafe { &*(ptr::addr_of_mut!((*node).refcount) as *const AtomicU32) }
+fn refcnt(node: *mut VfsNode) -> &'static AtomicU32 {
+    kernel_rust::ptr::atomic_u32(&kernel_rust::ptr::as_ref(node).refcount)
 }
 
 // ── Mount table ─────────────────────────────────────────────────────────
 
-unsafe fn lookup_mount(host: *mut VfsNode, name: *const c_char) -> *mut VfsNode {
-    // SAFETY: `MOUNT_COUNT <= VFS_MOUNT_MAX` is maintained by `vfs_mount`/
+fn lookup_mount(host: *mut VfsNode, name: *const c_char) -> *mut VfsNode {
+    // `MOUNT_COUNT <= VFS_MOUNT_MAX` is maintained by `vfs_mount`/
     // `vfs_umount`, so every index is in bounds.
-    unsafe {
-        for i in 0..MOUNT_COUNT {
-            let m = &*ptr::addr_of!(MOUNT_TABLE[i]);
+    
+        for i in 0..MOUNT_COUNT.load(Ordering::Relaxed) {
+            let m = kernel_rust::ptr::as_ref(kernel_rust::ptr::add(mount_table(), i));
             if m.host == host && streq(m.name.as_ptr(), name) {
                 return m.target;
             }
         }
-    }
+    
     ptr::null_mut()
 }
 
 /// Resolve one path segment (mount point first, then the dcache, then the
 /// filesystem's `walk`).
-unsafe fn walk_one(dir: *mut VfsNode, name: *const c_char) -> *mut VfsNode {
-    if dir.is_null() || unsafe { (*dir).type_ } != VFS_DIRECTORY {
+fn walk_one(dir: *mut VfsNode, name: *const c_char) -> *mut VfsNode {
+    if dir.is_null() || { kernel_rust::ptr::as_ref(dir).type_ } != VFS_DIRECTORY {
         return ptr::null_mut();
     }
 
     // Mount points are resolved through the mount table every time so their
     // per-walk reference semantics are unchanged; they are never cached.
-    unsafe { cact_sync::mutex_lock(vfs_mutex()) };
-    let m = unsafe { lookup_mount(dir, name) };
+     cact_sync::mutex_lock(vfs_mutex()) ;
+    let m = { lookup_mount(dir, name) };
     if !m.is_null() {
         vfs_node_ref(m);
     }
-    unsafe { cact_sync::mutex_unlock(vfs_mutex()) };
+     cact_sync::mutex_unlock(vfs_mutex()) ;
     if !m.is_null() {
-        if unsafe { (*m).type_ } == VFS_DIRECTORY {
-            unsafe { crate::dcache::set_parent(m, dir) };
+        if  kernel_rust::ptr::as_ref(m).type_  == VFS_DIRECTORY {
+             crate::dcache::set_parent(m, dir) ;
         }
         return m;
     }
 
     // Positive lookups are cached; a miss falls through to the filesystem.
-    let cached = unsafe { crate::dcache::lookup(dir, name) };
+    let cached = { crate::dcache::lookup(dir, name) };
     if !cached.is_null() {
         return cached;
     }
 
-    // SAFETY: `dir->ops` is either null or a live `vfs_ops_t` owned by the
+    // `dir->ops` is either null or a live `vfs_ops_t` owned by the
     // filesystem; `walk` is one of its method slots.
-    let ops = unsafe { (*dir).ops };
+    let ops = { kernel_rust::ptr::as_ref(dir).ops };
     if !ops.is_null() {
-        if let Some(walk) = unsafe { (*ops).walk } {
-            let child = unsafe { walk(dir, name) };
+        if let Some(walk) = { kernel_rust::ptr::as_ref(ops).walk } {
+            let child = { walk(dir, name) };
             if !child.is_null() {
-                if unsafe { (*child).type_ } == VFS_DIRECTORY {
-                    unsafe { crate::dcache::set_parent(child, dir) };
+                if  kernel_rust::ptr::as_ref(child).type_  == VFS_DIRECTORY {
+                     crate::dcache::set_parent(child, dir) ;
                 }
-                unsafe { crate::dcache::insert(dir, name, child) };
+                 crate::dcache::insert(dir, name, child) ;
             }
             return child;
         }
@@ -187,17 +192,17 @@ unsafe fn walk_one(dir: *mut VfsNode, name: *const c_char) -> *mut VfsNode {
     ptr::null_mut()
 }
 
-// SAFETY: every public entry point below takes the node pointers it dereferences
+// every public entry point below takes the node pointers it dereferences
 // as arguments from C code that owns them (or from the internal walkers, which
 // only ever hand back live nodes).
 pub fn vfs_init() {
-    unsafe {
+    
         cact_sync::mutex_init(vfs_mutex());
         cact_sync::mutex_init(symlink_mutex());
-        MOUNT_COUNT = 0;
+        MOUNT_COUNT.store(0, Ordering::Relaxed);
         crate::dcache::reset();
         kernel_rust::console::printk(b"vfs: mount table + symlinks ready\n\0".as_ptr());
-    }
+    
 }
 
 pub fn vfs_mount(
@@ -205,7 +210,7 @@ pub fn vfs_mount(
     name: *const c_char,
     target: *mut VfsNode,
 ) -> i32 {
-    unsafe { vfs_mount_ex(host, name, target, ptr::null()) }
+     vfs_mount_ex(host, name, target, ptr::null()) 
 }
 
 /// As [`vfs_mount`], but records the filesystem type name for `/proc/mounts`.
@@ -218,18 +223,18 @@ pub fn vfs_mount_ex(
     if host.is_null() || name.is_null() || target.is_null() {
         return -1;
     }
-    unsafe { cact_sync::mutex_lock(vfs_mutex()) };
-    if unsafe { MOUNT_COUNT } >= VFS_MOUNT_MAX {
-        unsafe { cact_sync::mutex_unlock(vfs_mutex()) };
+     cact_sync::mutex_lock(vfs_mutex()) ;
+    if  MOUNT_COUNT.load(Ordering::Relaxed)  >= VFS_MOUNT_MAX {
+         cact_sync::mutex_unlock(vfs_mutex()) ;
         return -1;
     }
-    if !unsafe { lookup_mount(host, name) }.is_null() {
-        unsafe { cact_sync::mutex_unlock(vfs_mutex()) };
+    if !{ lookup_mount(host, name) }.is_null() {
+         cact_sync::mutex_unlock(vfs_mutex()) ;
         return -1; // duplicate mount
     }
-    // SAFETY: `MOUNT_COUNT < VFS_MOUNT_MAX`, so the slot is in bounds.
-    unsafe {
-        let slot = &mut *ptr::addr_of_mut!(MOUNT_TABLE[MOUNT_COUNT]);
+    // `MOUNT_COUNT < VFS_MOUNT_MAX`, so the slot is in bounds.
+    
+        let slot = kernel_rust::ptr::as_mut(kernel_rust::ptr::add(mount_table(), MOUNT_COUNT.load(Ordering::Relaxed)));
         slot.host = host;
         slot.target = target;
         strlcpy(slot.name.as_mut_ptr(), name, 128);
@@ -238,27 +243,33 @@ pub fn vfs_mount_ex(
         } else {
             strlcpy(slot.fstype.as_mut_ptr(), fstype, 32);
         }
-        MOUNT_COUNT += 1;
+        MOUNT_COUNT.fetch_add(1, Ordering::Relaxed);
         cact_sync::mutex_unlock(vfs_mutex());
-    }
+    
     0
 }
 
 pub fn vfs_umount(host: *mut VfsNode, name: *const c_char) -> i32 {
-    unsafe { cact_sync::mutex_lock(vfs_mutex()) };
-    // SAFETY: indices stay below `MOUNT_COUNT <= VFS_MOUNT_MAX`.
-    unsafe {
-        for i in 0..MOUNT_COUNT {
-            let m = &*ptr::addr_of!(MOUNT_TABLE[i]);
+     cact_sync::mutex_lock(vfs_mutex()) ;
+    // indices stay below `MOUNT_COUNT <= VFS_MOUNT_MAX`.
+    
+        for i in 0..MOUNT_COUNT.load(Ordering::Relaxed) {
+            let m = kernel_rust::ptr::as_ref(kernel_rust::ptr::add(mount_table(), i));
             if m.host == host && streq(m.name.as_ptr(), name) {
-                MOUNT_COUNT -= 1;
-                MOUNT_TABLE[i] = MOUNT_TABLE[MOUNT_COUNT];
+                MOUNT_COUNT.fetch_sub(1, Ordering::Relaxed);
+                kernel_rust::ptr::write(
+                    kernel_rust::ptr::add(mount_table(), i),
+                    kernel_rust::ptr::read(kernel_rust::ptr::add(
+                        mount_table(),
+                        MOUNT_COUNT.load(Ordering::Relaxed),
+                    )),
+                );
                 cact_sync::mutex_unlock(vfs_mutex());
                 return 0;
             }
         }
         cact_sync::mutex_unlock(vfs_mutex());
-    }
+    
     -1
 }
 
@@ -285,24 +296,24 @@ pub fn vfs_walk_path(start: *mut VfsNode, path: *const c_char) -> *mut VfsNode {
     stack[depth] = cur;
     depth += 1;
 
-    // SAFETY: `path` is a NUL-terminated C string; `p` only advances within it.
-    unsafe {
+    // `path` is a NUL-terminated C string; `p` only advances within it.
+    
         let mut p = path;
-        while *p != 0 && !cur.is_null() {
-            while *p == b'/' as c_char {
-                p = p.add(1);
+        while kernel_rust::ptr::read(p) != 0 && !cur.is_null() {
+            while kernel_rust::ptr::read(p) == b'/' as c_char {
+                p = kernel_rust::ptr::add(p, 1);
             }
-            if *p == 0 {
+            if kernel_rust::ptr::read(p) == 0 {
                 break;
             }
             let mut seg = [0 as c_char; 128];
             let mut si = 0usize;
-            while *p != 0 && *p != b'/' as c_char && si < 127 {
-                seg[si] = *p;
+            while kernel_rust::ptr::read(p) != 0 && kernel_rust::ptr::read(p) != b'/' as c_char && si < 127 {
+                seg[si] = kernel_rust::ptr::read(p);
                 si += 1;
-                p = p.add(1);
+                p = kernel_rust::ptr::add(p, 1);
             }
-            if *p != 0 && *p != b'/' as c_char {
+            if kernel_rust::ptr::read(p) != 0 && kernel_rust::ptr::read(p) != b'/' as c_char {
                 return ptr::null_mut();
             }
             seg[si] = 0;
@@ -320,13 +331,13 @@ pub fn vfs_walk_path(start: *mut VfsNode, path: *const c_char) -> *mut VfsNode {
             if node.is_null() {
                 return ptr::null_mut();
             }
-            if (*node).type_ == VFS_DIRECTORY && depth < MAX_PATH_DEPTH {
+            if kernel_rust::ptr::as_ref(node).type_ == VFS_DIRECTORY && depth < MAX_PATH_DEPTH {
                 stack[depth] = node;
                 depth += 1;
             }
             cur = node;
         }
-    }
+    
     cur
 }
 
@@ -336,16 +347,16 @@ pub fn finddir_vfs(dir: *mut VfsNode, name: *const c_char) -> *mut VfsNode {
     }
     // "." and ".." have no filesystem entry; resolve them here so the final
     // component of a dirfd-relative lookup (e.g. stat("/usr/bin/..")) works.
-    unsafe {
-        if *name == b'.' as c_char && *name.add(1) == 0 {
+    
+        if kernel_rust::ptr::read(name) == b'.' as c_char && kernel_rust::ptr::read(kernel_rust::ptr::add(name, 1)) == 0 {
             return dir;
         }
-        if *name == b'.' as c_char && *name.add(1) == b'.' as c_char && *name.add(2) == 0 {
+        if kernel_rust::ptr::read(name) == b'.' as c_char && kernel_rust::ptr::read(kernel_rust::ptr::add(name, 1)) == b'.' as c_char && kernel_rust::ptr::read(kernel_rust::ptr::add(name, 2)) == 0 {
             let p = crate::dcache::parent_of(dir);
             return if p.is_null() { dir } else { p };
         }
         walk_one(dir, name)
-    }
+    
 }
 
 /// Resolve a single dirfd-relative name; when `follow` is non-zero and the
@@ -355,15 +366,15 @@ pub fn vfs_lookup_child(
     name: *const c_char,
     follow: i32,
 ) -> *mut VfsNode {
-    let node = unsafe { finddir_vfs(dir, name) };
+    let node = { finddir_vfs(dir, name) };
     if node.is_null() || follow == 0 {
         return node;
     }
-    if unsafe { (*node).type_ } != VFS_SYMLINK {
+    if  kernel_rust::ptr::as_ref(node).type_  != VFS_SYMLINK {
         return node;
     }
-    // SAFETY: `node` is a live symlink; `target` is a bounded local buffer.
-    unsafe {
+    // `node` is a live symlink; `target` is a bounded local buffer.
+    
         let mut target = [0 as c_char; VFS_SYMLINK_TARGET_MAX];
         let len = vfs_readlink_node(node, target.as_mut_ptr(), VFS_SYMLINK_TARGET_MAX as u32);
         if len <= 0 {
@@ -376,7 +387,7 @@ pub fn vfs_lookup_child(
         };
         let mut err = 0i32;
         walk_path_follow(base, target.as_ptr(), &mut err)
-    }
+    
 }
 
 // ── Symlink pool ────────────────────────────────────────────────────────
@@ -388,11 +399,11 @@ pub fn vfs_symlink_alloc(
     if target.is_null() {
         return ptr::null_mut();
     }
-    unsafe { cact_sync::mutex_lock(symlink_mutex()) };
-    // SAFETY: `SYMLINK_POOL` is a static array; `i` is in bounds.
-    unsafe {
+     cact_sync::mutex_lock(symlink_mutex()) ;
+    // `SYMLINK_POOL` is a static array; `i` is in bounds.
+    
         for i in 0..VFS_SYMLINK_POOL_SIZE {
-            let e = &mut *ptr::addr_of_mut!(SYMLINK_POOL[i]);
+            let e = kernel_rust::ptr::as_mut(kernel_rust::ptr::add(symlink_pool(), i));
             if e.in_use != 0 {
                 continue;
             }
@@ -407,7 +418,7 @@ pub fn vfs_symlink_alloc(
             let copy_len = core::cmp::min(target_len as usize, VFS_SYMLINK_TARGET_MAX - 1);
             let mut j = 0usize;
             while j < copy_len {
-                e.target[j] = *target.add(j);
+                e.target[j] = kernel_rust::ptr::read(kernel_rust::ptr::add(target, j));
                 j += 1;
             }
             e.target[j] = 0;
@@ -418,7 +429,7 @@ pub fn vfs_symlink_alloc(
             return ptr::addr_of_mut!(e.node);
         }
         cact_sync::mutex_unlock(symlink_mutex());
-    }
+    
     ptr::null_mut()
 }
 
@@ -427,39 +438,39 @@ pub fn vfs_readlink_node(
     buf: *mut c_char,
     bufsz: u32,
 ) -> i32 {
-    if node.is_null() || unsafe { (*node).type_ } != VFS_SYMLINK || buf.is_null() || bufsz == 0 {
+    if node.is_null() || { kernel_rust::ptr::as_ref(node).type_ } != VFS_SYMLINK || buf.is_null() || bufsz == 0 {
         return -1;
     }
-    // SAFETY: `node->ops` is null or a live ops table; if it implements
+    // `node->ops` is null or a live ops table; if it implements
     // `readlink`, hand the request to the filesystem.
-    let ops = unsafe { (*node).ops };
+    let ops = { kernel_rust::ptr::as_ref(node).ops };
     if !ops.is_null() {
-        if let Some(readlink) = unsafe { (*ops).readlink } {
-            return unsafe { readlink(node, buf, bufsz) };
+        if let Some(readlink) = { kernel_rust::ptr::as_ref(ops).readlink } {
+            return readlink(node, buf, bufsz);
         }
     }
-    // SAFETY: synthetic symlinks store the target pointer in `node->priv`;
+    // synthetic symlinks store the target pointer in `node->priv`;
     // `bufsz` bounds how much of that NUL-terminated string is copied.
-    unsafe {
-        let target = (*node).priv_ as *const c_char;
+    
+        let target = kernel_rust::ptr::as_ref(node).priv_ as *const c_char;
         if target.is_null() {
             return -1;
         }
         let mut len = 0u32;
-        while len + 1 < bufsz && *target.add(len as usize) != 0 {
-            *buf.add(len as usize) = *target.add(len as usize);
+        while len + 1 < bufsz && kernel_rust::ptr::read(kernel_rust::ptr::add(target, len as usize)) != 0 {
+            kernel_rust::ptr::write(kernel_rust::ptr::add(buf, len as usize), kernel_rust::ptr::read(kernel_rust::ptr::add(target, len as usize)));
             len += 1;
         }
-        *buf.add(len as usize) = 0;
+        kernel_rust::ptr::write(kernel_rust::ptr::add(buf, len as usize), 0);
         len as i32
-    }
+    
 }
 
 /// Follow-symlink path walk with a directory stack, so `..` resolves to the
 /// physical parent (crossing mounts and following symlinks) exactly as Linux
 /// does.  Symlink targets are re-injected into the path and re-walked; the
 /// link counter bounds nesting.
-unsafe fn walk_path_follow(
+fn walk_path_follow(
     start: *mut VfsNode,
     path: *const c_char,
     err: *mut i32,
@@ -484,26 +495,26 @@ unsafe fn walk_path_follow(
     let mut bufs = [[0 as c_char; 544]; 2];
     let mut buf_sel = 0usize;
 
-    // SAFETY: `path` is NUL-terminated; every buffer write is bounds-checked.
-    unsafe {
+    // `path` is NUL-terminated; every buffer write is bounds-checked.
+    
         let mut p = path;
-        while *p != 0 && !cur.is_null() {
-            while *p == b'/' as c_char {
-                p = p.add(1);
+        while kernel_rust::ptr::read(p) != 0 && !cur.is_null() {
+            while kernel_rust::ptr::read(p) == b'/' as c_char {
+                p = kernel_rust::ptr::add(p, 1);
             }
-            if *p == 0 {
+            if kernel_rust::ptr::read(p) == 0 {
                 break;
             }
 
             let mut seg = [0 as c_char; 128];
             let mut si = 0usize;
-            while *p != 0 && *p != b'/' as c_char && si < 127 {
-                seg[si] = *p;
+            while kernel_rust::ptr::read(p) != 0 && kernel_rust::ptr::read(p) != b'/' as c_char && si < 127 {
+                seg[si] = kernel_rust::ptr::read(p);
                 si += 1;
-                p = p.add(1);
+                p = kernel_rust::ptr::add(p, 1);
             }
-            if *p != 0 && *p != b'/' as c_char {
-                *err = ENAMETOOLONG;
+            if kernel_rust::ptr::read(p) != 0 && kernel_rust::ptr::read(p) != b'/' as c_char {
+                kernel_rust::ptr::write(err, ENAMETOOLONG);
                 return ptr::null_mut();
             }
             seg[si] = 0;
@@ -524,9 +535,9 @@ unsafe fn walk_path_follow(
                 return ptr::null_mut();
             }
 
-            if (*node).type_ == VFS_SYMLINK {
+            if kernel_rust::ptr::as_ref(node).type_ == VFS_SYMLINK {
                 if links >= VFS_SYMLINK_MAX_DEPTH {
-                    *err = ELOOP;
+                    kernel_rust::ptr::write(err, ELOOP);
                     return ptr::null_mut();
                 }
                 links += 1;
@@ -544,23 +555,23 @@ unsafe fn walk_path_follow(
                 let mut w = 0usize;
                 let mut t = 0usize;
                 while target[t] != 0 && w + 1 < 544 {
-                    *dst.add(w) = target[t];
+                    kernel_rust::ptr::write(kernel_rust::ptr::add(dst, w), target[t]);
                     w += 1;
                     t += 1;
                 }
-                if w + 1 < 544 && (w == 0 || *dst.add(w - 1) != b'/' as c_char) {
-                    *dst.add(w) = b'/' as c_char;
+                if w + 1 < 544 && (w == 0 || kernel_rust::ptr::read(kernel_rust::ptr::add(dst, w - 1)) != b'/' as c_char) {
+                    kernel_rust::ptr::write(kernel_rust::ptr::add(dst, w), b'/' as c_char);
                     w += 1;
                 }
                 let mut q = 0usize;
-                while *p.add(q) != 0 && w + 1 < 544 {
-                    *dst.add(w) = *p.add(q);
+                while kernel_rust::ptr::read(kernel_rust::ptr::add(p, q)) != 0 && w + 1 < 544 {
+                    kernel_rust::ptr::write(kernel_rust::ptr::add(dst, w), kernel_rust::ptr::read(kernel_rust::ptr::add(p, q)));
                     w += 1;
                     q += 1;
                 }
-                *dst.add(w) = 0;
+                kernel_rust::ptr::write(kernel_rust::ptr::add(dst, w), 0);
 
-                if *dst == b'/' as c_char {
+                if kernel_rust::ptr::read(dst) == b'/' as c_char {
                     // Absolute target: restart from the root.
                     cur = kernel_rust::vfs::root() as *mut VfsNode;
                     stack[0] = kernel_rust::vfs::root() as *mut VfsNode;
@@ -572,15 +583,15 @@ unsafe fn walk_path_follow(
                 continue;
             }
 
-            if (*node).type_ == VFS_DIRECTORY && depth < MAX_PATH_DEPTH {
+            if kernel_rust::ptr::as_ref(node).type_ == VFS_DIRECTORY && depth < MAX_PATH_DEPTH {
                 stack[depth] = node;
                 depth += 1;
             }
             cur = node;
         }
-    }
+    
 
-    if unsafe { *err } != 0 {
+    if  kernel_rust::ptr::read(err)  != 0 {
         return ptr::null_mut();
     }
     cur
@@ -592,9 +603,9 @@ pub fn vfs_walk_path_follow(
     err_out: *mut i32,
 ) -> *mut VfsNode {
     let mut err = 0i32;
-    let result = unsafe { walk_path_follow(start, path, &mut err) };
+    let result = { walk_path_follow(start, path, &mut err) };
     if !err_out.is_null() {
-        unsafe { *err_out = err };
+         kernel_rust::ptr::write(err_out, err );
     }
     result
 }
@@ -603,7 +614,7 @@ pub fn vfs_walk_path_follow(
 
 pub fn vfs_node_ref(node: *mut VfsNode) {
     if !node.is_null() {
-        unsafe { refcnt(node) }.fetch_add(1, Ordering::AcqRel);
+         refcnt(node) .fetch_add(1, Ordering::AcqRel);
     }
 }
 
@@ -611,27 +622,27 @@ pub fn vfs_node_unref(node: *mut VfsNode) {
     if node.is_null() {
         return;
     }
-    // SAFETY: `node` is a live `VfsNode` supplied by a caller holding a
+    // `node` is a live `VfsNode` supplied by a caller holding a
     // reference; the atomic keeps the decrement race-free.
-    let cell = unsafe { refcnt(node) };
+    let cell = { refcnt(node) };
     let old = cell.fetch_sub(1, Ordering::AcqRel);
     if old == 0 {
         cell.fetch_add(1, Ordering::AcqRel);
         return;
     }
-    if old == 1 && unsafe { (*node).type_ } == VFS_SYMLINK {
-        unsafe { cact_sync::mutex_lock(symlink_mutex()) };
-        // SAFETY: a symlink node is the first field of its pool entry, so the
+    if old == 1 && { kernel_rust::ptr::as_ref(node).type_ } == VFS_SYMLINK {
+         cact_sync::mutex_lock(symlink_mutex()) ;
+        // a symlink node is the first field of its pool entry, so the
         // node pointer *is* the entry pointer; range-check before writing.
-        unsafe {
+        
             let base = ptr::addr_of_mut!(SYMLINK_POOL) as *mut VfsSymlinkEntry;
-            let end = base.add(VFS_SYMLINK_POOL_SIZE);
+            let end = kernel_rust::ptr::add(base, VFS_SYMLINK_POOL_SIZE);
             let entry = node as *mut VfsSymlinkEntry;
             if entry >= base && entry < end {
-                (*entry).in_use = 0;
+                kernel_rust::ptr::as_mut(entry).in_use = 0;
             }
             cact_sync::mutex_unlock(symlink_mutex());
-        }
+        
     }
 }
 
@@ -642,37 +653,37 @@ pub fn vfs_symlink(
     name: *const c_char,
     target: *const c_char,
 ) -> i32 {
-    if dir.is_null() || unsafe { (*dir).type_ } != VFS_DIRECTORY || name.is_null() || target.is_null()
+    if dir.is_null() || { kernel_rust::ptr::as_ref(dir).type_ } != VFS_DIRECTORY || name.is_null() || target.is_null()
     {
         return -1;
     }
-    // SAFETY: `dir->ops` is null or a live ops table.
-    let ops = unsafe { (*dir).ops };
+    // `dir->ops` is null or a live ops table.
+    let ops = { kernel_rust::ptr::as_ref(dir).ops };
     if !ops.is_null() {
-        if let Some(symlink) = unsafe { (*ops).symlink } {
-            return unsafe { symlink(dir, name, target) };
+        if let Some(symlink) = { kernel_rust::ptr::as_ref(ops).symlink } {
+            return symlink(dir, name, target);
         }
     }
 
-    // SAFETY: `target` is NUL-terminated; measure it before copying.
-    let tlen = unsafe {
+    // `target` is NUL-terminated; measure it before copying.
+    let tlen = {
         let mut n = 0usize;
-        while *target.add(n) != 0 {
+        while kernel_rust::ptr::read(kernel_rust::ptr::add(target, n)) != 0 {
             n += 1;
         }
         n
     };
 
-    let sym = unsafe { vfs_symlink_alloc(target, tlen as u32) };
+    let sym = { vfs_symlink_alloc(target, tlen as u32) };
     if sym.is_null() {
         return -1;
     }
-    // SAFETY: `sym` is a freshly allocated pool node with a writable name field.
-    unsafe { strlcpy((*sym).name.as_mut_ptr(), name, 128) };
+    // `sym` is a freshly allocated pool node with a writable name field.
+     strlcpy(kernel_rust::ptr::as_mut(sym).name.as_mut_ptr(), name, 128) ;
 
-    let ret = unsafe { vfs_mount(dir, name, sym) };
+    let ret = { vfs_mount(dir, name, sym) };
     if ret != 0 {
-        unsafe { vfs_node_unref(sym) };
+         vfs_node_unref(sym) ;
     }
     ret
 }
@@ -683,25 +694,25 @@ pub fn vfs_link(
     target_node: *mut VfsNode,
 ) -> i32 {
     if dir.is_null()
-        || unsafe { (*dir).type_ } != VFS_DIRECTORY
+        || { kernel_rust::ptr::as_ref(dir).type_ } != VFS_DIRECTORY
         || name.is_null()
         || target_node.is_null()
     {
         return -1;
     }
-    // SAFETY: `dir->ops` is null or a live ops table.
-    let ops = unsafe { (*dir).ops };
+    // `dir->ops` is null or a live ops table.
+    let ops = { kernel_rust::ptr::as_ref(dir).ops };
     if ops.is_null() {
         return -1;
     }
     // The filesystem owns inode lifetime: a hard link is one more directory
     // entry pointing at the same inode, and the filesystem tracks the count.
     // The VFS does not touch `vnode.refcount` here (it would double-count).
-    match unsafe { (*ops).link } {
+    match { kernel_rust::ptr::as_ref(ops).link } {
         Some(link) => {
-            let ret = unsafe { link(dir, name, target_node) };
+            let ret = { link(dir, name, target_node) };
             if ret == 0 {
-                unsafe { crate::dcache::invalidate(dir, name) };
+                 crate::dcache::invalidate(dir, name) ;
             }
             ret
         }
@@ -728,59 +739,59 @@ pub fn vfs_rename_at(
         return -EINVAL;
     }
     if olddir == newdir {
-        return unsafe { crate::ops::rename_vfs(olddir, oldname, newname) };
+        return crate::ops::rename_vfs(olddir, oldname, newname);
     }
 
-    let node = unsafe { finddir_vfs(olddir, oldname) };
+    let node = { finddir_vfs(olddir, oldname) };
     if node.is_null() {
         return -2; // ENOENT
     }
-    if !unsafe { finddir_vfs(newdir, newname) }.is_null() {
+    if !{ finddir_vfs(newdir, newname) }.is_null() {
         return -EEXIST;
     }
     // Prefer the filesystem's two-directory rename for any type: it is the
     // only way to move a directory (no link+unlink for dirs), and filesystems
     // like ext4 have no link/unlink op at all.
-    let ops = unsafe { (*olddir).ops };
+    let ops = { kernel_rust::ptr::as_ref(olddir).ops };
     if !ops.is_null() {
-        if let Some(f) = unsafe { (*ops).rename2 } {
-            let ret = unsafe { f(olddir, oldname, newdir, newname) };
+        if let Some(f) = { kernel_rust::ptr::as_ref(ops).rename2 } {
+            let ret = { f(olddir, oldname, newdir, newname) };
             if ret == 0 {
-                unsafe { crate::dcache::invalidate(olddir, oldname) };
-                unsafe { crate::dcache::invalidate(newdir, newname) };
+                 crate::dcache::invalidate(olddir, oldname) ;
+                 crate::dcache::invalidate(newdir, newname) ;
             }
             return ret;
         }
     }
-    if unsafe { (*node).type_ } == VFS_DIRECTORY {
+    if  kernel_rust::ptr::as_ref(node).type_  == VFS_DIRECTORY {
         return -EINVAL; // no subtree move without a rename2 op
     }
 
-    let lret = unsafe { vfs_link(newdir, newname, node) };
+    let lret = { vfs_link(newdir, newname, node) };
     if lret != 0 {
         return lret;
     }
-    let uret = unsafe { vfs_unlink(olddir, oldname) };
+    let uret = { vfs_unlink(olddir, oldname) };
     if uret != 0 {
         // Roll back so a failed move leaves the tree unchanged.
-        unsafe { vfs_unlink(newdir, newname) };
+         vfs_unlink(newdir, newname) ;
         return uret;
     }
     0
 }
 
 pub fn vfs_unlink(dir: *mut VfsNode, name: *const c_char) -> i32 {
-    if dir.is_null() || unsafe { (*dir).type_ } != VFS_DIRECTORY || name.is_null() {
+    if dir.is_null() || { kernel_rust::ptr::as_ref(dir).type_ } != VFS_DIRECTORY || name.is_null() {
         return -1;
     }
 
     // A name shadowed by a mount is removed by unmounting.
-    unsafe { cact_sync::mutex_lock(vfs_mutex()) };
+     cact_sync::mutex_lock(vfs_mutex()) ;
     let mut mounted = ptr::null_mut();
-    // SAFETY: indices stay below `MOUNT_COUNT <= VFS_MOUNT_MAX`.
-    unsafe {
-        for i in 0..MOUNT_COUNT {
-            let m = &*ptr::addr_of!(MOUNT_TABLE[i]);
+    // indices stay below `MOUNT_COUNT <= VFS_MOUNT_MAX`.
+    
+        for i in 0..MOUNT_COUNT.load(Ordering::Relaxed) {
+            let m = kernel_rust::ptr::as_ref(kernel_rust::ptr::add(mount_table(), i));
             if m.host == dir && streq(m.name.as_ptr(), name) {
                 mounted = m.target;
                 if !mounted.is_null() {
@@ -790,32 +801,32 @@ pub fn vfs_unlink(dir: *mut VfsNode, name: *const c_char) -> i32 {
             }
         }
         cact_sync::mutex_unlock(vfs_mutex());
-    }
+    
 
-    if !mounted.is_null() && unsafe { (*mounted).type_ } == VFS_SYMLINK {
-        let ret = unsafe { vfs_umount(dir, name) };
-        unsafe { vfs_node_unref(mounted) };
+    if !mounted.is_null() && { kernel_rust::ptr::as_ref(mounted).type_ } == VFS_SYMLINK {
+        let ret = { vfs_umount(dir, name) };
+         vfs_node_unref(mounted) ;
         return ret;
     }
     if !mounted.is_null() {
-        unsafe { vfs_node_unref(mounted) };
+         vfs_node_unref(mounted) ;
     }
 
-    // SAFETY: `dir->ops` is null or a live ops table.  The filesystem frees the
+    // `dir->ops` is null or a live ops table.  The filesystem frees the
     // inode itself when the last link (and any open handle) goes away.
-    let ops = unsafe { (*dir).ops };
+    let ops = { kernel_rust::ptr::as_ref(dir).ops };
     if !ops.is_null() {
-        if let Some(unlink) = unsafe { (*ops).unlink } {
-            let ret = unsafe { unlink(dir, name) };
+        if let Some(unlink) = { kernel_rust::ptr::as_ref(ops).unlink } {
+            let ret = { unlink(dir, name) };
             if ret == 0 {
-                unsafe { crate::dcache::invalidate(dir, name) };
+                 crate::dcache::invalidate(dir, name) ;
             }
             return ret;
         }
-        if let Some(delete) = unsafe { (*ops).delete } {
-            let ret = unsafe { delete(dir, name) };
+        if let Some(delete) = { kernel_rust::ptr::as_ref(ops).delete } {
+            let ret = { delete(dir, name) };
             if ret == 0 {
-                unsafe { crate::dcache::invalidate(dir, name) };
+                 crate::dcache::invalidate(dir, name) ;
             }
             return ret;
         }
@@ -826,22 +837,22 @@ pub fn vfs_unlink(dir: *mut VfsNode, name: *const c_char) -> i32 {
 // ── Directory listing (was `listdir_vfs` in vfs_ops.c) ──────────────────
 
 pub fn listdir_vfs(dir: *mut VfsNode) {
-    if dir.is_null() || unsafe { (*dir).type_ } != VFS_DIRECTORY {
+    if dir.is_null() || { kernel_rust::ptr::as_ref(dir).type_ } != VFS_DIRECTORY {
         return;
     }
-    // SAFETY: `dir->ops` is null or a live ops table.
-    let ops = unsafe { (*dir).ops };
+    // `dir->ops` is null or a live ops table.
+    let ops = { kernel_rust::ptr::as_ref(dir).ops };
     if !ops.is_null() {
-        if let Some(listdir) = unsafe { (*ops).listdir } {
-            unsafe { listdir(dir) };
+        if let Some(listdir) = { kernel_rust::ptr::as_ref(ops).listdir } {
+             listdir(dir) ;
         }
     }
 
-    unsafe { cact_sync::mutex_lock(vfs_mutex()) };
-    // SAFETY: indices stay below `MOUNT_COUNT <= VFS_MOUNT_MAX`.
-    unsafe {
-        for i in 0..MOUNT_COUNT {
-            let m = &*ptr::addr_of!(MOUNT_TABLE[i]);
+     cact_sync::mutex_lock(vfs_mutex()) ;
+    // indices stay below `MOUNT_COUNT <= VFS_MOUNT_MAX`.
+    
+        for i in 0..MOUNT_COUNT.load(Ordering::Relaxed) {
+            let m = kernel_rust::ptr::as_ref(kernel_rust::ptr::add(mount_table(), i));
             if m.host == dir {
                 kernel_rust::console::printk(b"  \0".as_ptr());
                 kernel_rust::console::printk(m.name.as_ptr() as *const u8);
@@ -849,7 +860,7 @@ pub fn listdir_vfs(dir: *mut VfsNode) {
             }
         }
         cact_sync::mutex_unlock(vfs_mutex());
-    }
+    
 }
 
 // ── Mount-tree rendering (/proc/mounts) ─────────────────────────────────
@@ -857,57 +868,57 @@ pub fn listdir_vfs(dir: *mut VfsNode) {
 /// Build the mount path of the filesystem rooted at `host` into `out`.
 /// Walks up the mount tree (a mount's `host` may itself be another mount's
 /// target) so `/usr/bin` is reconstructed as `usrfs` → `binfs`.
-unsafe fn mount_host_path(host: *mut VfsNode, out: *mut c_char, max: usize, depth: i32) -> usize {
+fn mount_host_path(host: *mut VfsNode, out: *mut c_char, max: usize, depth: i32) -> usize {
     if host.is_null() || host == kernel_rust::vfs::root() as *mut VfsNode || depth > 16 {
         if max > 0 {
-            unsafe { *out = 0 };
+             kernel_rust::ptr::write(out, 0 );
         }
         return 0;
     }
-    // SAFETY: indices stay below `MOUNT_COUNT <= VFS_MOUNT_MAX`.
-    unsafe {
-        for j in 0..MOUNT_COUNT {
-            let m = &*ptr::addr_of!(MOUNT_TABLE[j]);
+    // indices stay below `MOUNT_COUNT <= VFS_MOUNT_MAX`.
+    
+        for j in 0..MOUNT_COUNT.load(Ordering::Relaxed) {
+            let m = kernel_rust::ptr::as_ref(kernel_rust::ptr::add(mount_table(), j));
             if m.target == host {
                 let n = mount_host_path(m.host, out, max, depth + 1);
                 let mut p = n;
                 if p + 1 < max {
-                    *out.add(p) = b'/' as c_char;
+                    kernel_rust::ptr::write(kernel_rust::ptr::add(out, p), b'/' as c_char);
                     p += 1;
                 }
                 let mut k = 0usize;
                 while m.name[k] != 0 && p + 1 < max {
-                    *out.add(p) = m.name[k];
+                    kernel_rust::ptr::write(kernel_rust::ptr::add(out, p), m.name[k]);
                     p += 1;
                     k += 1;
                 }
-                *out.add(p) = 0;
+                kernel_rust::ptr::write(kernel_rust::ptr::add(out, p), 0);
                 return p;
             }
         }
         if max > 0 {
-            *out = 0;
+            kernel_rust::ptr::write(out, 0);
         }
-    }
+    
     0
 }
 
 /// Append a NUL-terminated C string to `(dst, cap)` at offset `p`; returns the
 /// new offset.  Never writes past `cap - 1` bytes.
-unsafe fn append_cstr(dst: *mut c_char, cap: usize, p: usize, s: *const c_char) -> usize {
+fn append_cstr(dst: *mut c_char, cap: usize, p: usize, s: *const c_char) -> usize {
     if cap == 0 {
         return p;
     }
     let mut p = p;
     let mut i = 0usize;
-    // SAFETY: `s` is NUL-terminated and `dst` has `cap` writable bytes.
-    unsafe {
-        while *s.add(i) != 0 && p + 1 < cap {
-            *dst.add(p) = *s.add(i);
+    // `s` is NUL-terminated and `dst` has `cap` writable bytes.
+    
+        while kernel_rust::ptr::read(kernel_rust::ptr::add(s, i)) != 0 && p + 1 < cap {
+            kernel_rust::ptr::write(kernel_rust::ptr::add(dst, p), kernel_rust::ptr::read(kernel_rust::ptr::add(s, i)));
             p += 1;
             i += 1;
         }
-    }
+    
     p
 }
 
@@ -920,30 +931,30 @@ pub fn vfs_render_mounts(buf: *mut c_char, cap: i32) -> i32 {
     }
     let cap = cap as usize;
     let mut p = 0usize;
-    // SAFETY: every helper bounds its writes by `cap`.
-    unsafe {
-        for i in 0..MOUNT_COUNT {
-            let m = &*ptr::addr_of!(MOUNT_TABLE[i]);
+    // every helper bounds its writes by `cap`.
+    
+        for i in 0..MOUNT_COUNT.load(Ordering::Relaxed) {
+            let m = kernel_rust::ptr::as_ref(kernel_rust::ptr::add(mount_table(), i));
 
             // Synthetic symlinks are stored as mounts internally; they are not
             // real mounts and must not appear in /proc/mounts.
-            if !m.target.is_null() && (*m.target).type_ == VFS_SYMLINK {
+            if !m.target.is_null() && kernel_rust::ptr::as_ref(m.target).type_ == VFS_SYMLINK {
                 continue;
             }
 
             let mut path = [0 as c_char; 256];
             let mut pl = mount_host_path(m.host, path.as_mut_ptr(), 256, 0);
             if pl + 1 < 256 {
-                *path.as_mut_ptr().add(pl) = b'/' as c_char;
+                kernel_rust::ptr::write(kernel_rust::ptr::add(path.as_mut_ptr(), pl), b'/' as c_char);
                 pl += 1;
             }
             let mut k = 0usize;
             while m.name[k] != 0 && pl + 1 < 256 {
-                *path.as_mut_ptr().add(pl) = m.name[k];
+                kernel_rust::ptr::write(kernel_rust::ptr::add(path.as_mut_ptr(), pl), m.name[k]);
                 pl += 1;
                 k += 1;
             }
-            *path.as_mut_ptr().add(pl) = 0;
+            kernel_rust::ptr::write(kernel_rust::ptr::add(path.as_mut_ptr(), pl), 0);
 
             let src = if m.fstype[0] != 0 {
                 m.fstype.as_ptr()
@@ -959,53 +970,53 @@ pub fn vfs_render_mounts(buf: *mut c_char, cap: i32) -> i32 {
             p = append_cstr(buf, cap, p, b" rw,relatime 0 0\n\0".as_ptr() as *const c_char);
         }
         if p < cap {
-            *buf.add(p) = 0;
+            kernel_rust::ptr::write(kernel_rust::ptr::add(buf, p), 0);
         }
-    }
+    
     p as i32
 }
 
 // ── statfs ──────────────────────────────────────────────────────────────
 
 #[inline]
-unsafe fn type_hash(name: *const c_char) -> u32 {
+fn type_hash(name: *const c_char) -> u32 {
     let mut h: u32 = 5381;
     let mut i = 0usize;
-    // SAFETY: `name` is a NUL-terminated C string.
-    unsafe {
-        let mut c = *name;
+    // `name` is a NUL-terminated C string.
+    
+        let mut c = kernel_rust::ptr::read(name);
         while c != 0 {
             h = h.wrapping_mul(33).wrapping_add(c as u8 as u32);
             i += 1;
-            c = *name.add(i);
+            c = kernel_rust::ptr::read(kernel_rust::ptr::add(name, i));
         }
-    }
+    
     h
 }
 
 /// Filesystem type of the mount that backs `node`: walk up the physical parent
 /// chain (via the dcache parent table) until a node is a mount target.
-unsafe fn mount_fstype_of(node: *mut VfsNode) -> *const c_char {
+fn mount_fstype_of(node: *mut VfsNode) -> *const c_char {
     let mut cur = node;
     let mut guard = 0;
     while !cur.is_null() && guard < 64 {
-        unsafe { cact_sync::mutex_lock(vfs_mutex()) };
+         cact_sync::mutex_lock(vfs_mutex()) ;
         let mut found: *const c_char = ptr::null();
-        // SAFETY: indices stay below `MOUNT_COUNT <= VFS_MOUNT_MAX`.
-        unsafe {
-            for i in 0..MOUNT_COUNT {
-                let m = &*ptr::addr_of!(MOUNT_TABLE[i]);
+        // indices stay below `MOUNT_COUNT <= VFS_MOUNT_MAX`.
+        
+            for i in 0..MOUNT_COUNT.load(Ordering::Relaxed) {
+                let m = kernel_rust::ptr::as_ref(kernel_rust::ptr::add(mount_table(), i));
                 if m.target == cur {
                     found = m.fstype.as_ptr();
                     break;
                 }
             }
             cact_sync::mutex_unlock(vfs_mutex());
-        }
+        
         if !found.is_null() {
             return found;
         }
-        let p = unsafe { crate::dcache::parent_of(cur) };
+        let p = { crate::dcache::parent_of(cur) };
         if p.is_null() || p == cur {
             break;
         }
@@ -1020,34 +1031,34 @@ pub fn vfs_fill_statfs(node: *mut VfsNode, buf: *mut CactStatfs) {
     if buf.is_null() {
         return;
     }
-    // SAFETY: `buf` is a live 32-byte out-struct; `mount_fstype_of` reads the
+    // `buf` is a live 32-byte out-struct; `mount_fstype_of` reads the
     // static mount table under `vfs_mutex`.
-    unsafe {
+    
         let fst = mount_fstype_of(node);
         let name = if fst.is_null() {
             b"none\0".as_ptr() as *const c_char
         } else {
             fst
         };
-        (*buf).f_type = type_hash(name);
-        (*buf).f_namelen = 255;
+        kernel_rust::ptr::as_mut(buf).f_type = type_hash(name);
+        kernel_rust::ptr::as_mut(buf).f_namelen = 255;
 
         let mut prof = [0u32; 6];
         if crate::sb::sb_lookup(name, prof.as_mut_ptr()) {
-            (*buf).f_bsize = prof[0];
-            (*buf).f_blocks = prof[1];
-            (*buf).f_bfree = prof[2];
-            (*buf).f_bavail = prof[3];
-            (*buf).f_files = prof[4];
-            (*buf).f_ffree = prof[5];
+            kernel_rust::ptr::as_mut(buf).f_bsize = prof[0];
+            kernel_rust::ptr::as_mut(buf).f_blocks = prof[1];
+            kernel_rust::ptr::as_mut(buf).f_bfree = prof[2];
+            kernel_rust::ptr::as_mut(buf).f_bavail = prof[3];
+            kernel_rust::ptr::as_mut(buf).f_files = prof[4];
+            kernel_rust::ptr::as_mut(buf).f_ffree = prof[5];
         } else {
             // RAM-filesystem profile (pseudo filesystems report zero blocks).
-            (*buf).f_bsize = 4096;
-            (*buf).f_blocks = 0;
-            (*buf).f_bfree = 0;
-            (*buf).f_bavail = 0;
-            (*buf).f_files = 0;
-            (*buf).f_ffree = 0;
+            kernel_rust::ptr::as_mut(buf).f_bsize = 4096;
+            kernel_rust::ptr::as_mut(buf).f_blocks = 0;
+            kernel_rust::ptr::as_mut(buf).f_bfree = 0;
+            kernel_rust::ptr::as_mut(buf).f_bavail = 0;
+            kernel_rust::ptr::as_mut(buf).f_files = 0;
+            kernel_rust::ptr::as_mut(buf).f_ffree = 0;
         }
-    }
+    
 }

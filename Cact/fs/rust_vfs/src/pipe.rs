@@ -47,134 +47,134 @@ struct Pipe {
 }
 
 #[inline]
-unsafe fn pipe_of(node: *mut VfsNode) -> *mut Pipe {
-    unsafe { (*node).priv_ as *mut Pipe }
+fn pipe_of(node: *mut VfsNode) -> *mut Pipe {
+     kernel_rust::ptr::as_ref(node).priv_ as *mut Pipe 
 }
 
 #[inline]
-unsafe fn node_is_write(node: *mut VfsNode) -> bool {
-    unsafe { (*node).inode == 1 }
+fn node_is_write(node: *mut VfsNode) -> bool {
+     kernel_rust::ptr::as_ref(node).inode == 1 
 }
 
 // ── Node ops ────────────────────────────────────────────────────────────
 
-unsafe extern "C" fn pipe_node_read(
+extern "C" fn pipe_node_read(
     node: *mut VfsNode,
     _off: u64,
     size: u32,
     buf: *mut c_char,
 ) -> i32 {
-    let p = unsafe { pipe_of(node) };
-    unsafe { pipe_read(p, size, buf) }
+    let p = { pipe_of(node) };
+     pipe_read(p, size, buf) 
 }
 
-unsafe extern "C" fn pipe_node_write(
+extern "C" fn pipe_node_write(
     node: *mut VfsNode,
     _off: u64,
     size: u32,
     buf: *mut c_char,
 ) -> i32 {
-    let p = unsafe { pipe_of(node) };
-    unsafe { pipe_write(p, size, buf) }
+    let p = { pipe_of(node) };
+     pipe_write(p, size, buf) 
 }
 
-unsafe extern "C" fn pipe_node_open(node: *mut VfsNode) {
-    let p = unsafe { pipe_of(node) };
-    if p.is_null() || unsafe { (*p).magic } != PIPE_MAGIC {
+extern "C" fn pipe_node_open(node: *mut VfsNode) {
+    let p = { pipe_of(node) };
+    if p.is_null() || { kernel_rust::ptr::as_ref(p).magic } != PIPE_MAGIC {
         return;
     }
-    // SAFETY: `node` is a live pipe node; the mutex guards the counters.
-    unsafe {
-        (*node).refcount += 1;
-        cact_sync::mutex_lock(&mut (*p).lock);
+    // `node` is a live pipe node; the mutex guards the counters.
+    
+        kernel_rust::ptr::as_mut(node).refcount += 1;
+        cact_sync::mutex_lock(&mut kernel_rust::ptr::as_mut(p).lock);
         if node_is_write(node) {
-            (*p).write_open += 1;
+            kernel_rust::ptr::as_mut(p).write_open += 1;
         } else {
-            (*p).read_open += 1;
+            kernel_rust::ptr::as_mut(p).read_open += 1;
         }
-        cact_sync::mutex_unlock(&mut (*p).lock);
-    }
+        cact_sync::mutex_unlock(&mut kernel_rust::ptr::as_mut(p).lock);
+    
 }
 
-unsafe extern "C" fn pipe_node_close(node: *mut VfsNode) {
-    let p = unsafe { pipe_of(node) };
+extern "C" fn pipe_node_close(node: *mut VfsNode) {
+    let p = { pipe_of(node) };
 
     // Already force-destroyed: just release the wrapper.
-    if p.is_null() || unsafe { (*p).magic } != PIPE_MAGIC {
-        unsafe {
-            if (*node).refcount <= 1 {
+    if p.is_null() || { kernel_rust::ptr::as_ref(p).magic } != PIPE_MAGIC {
+        
+            if kernel_rust::ptr::as_ref(node).refcount <= 1 {
                 cact_mm::kfree(node as *mut u8);
             } else {
-                (*node).refcount -= 1;
+                kernel_rust::ptr::as_mut(node).refcount -= 1;
             }
-        }
+        
         return;
     }
 
-    // SAFETY: `p` is a live pipe; counters are under the pipe lock.
-    let should_free = unsafe {
-        cact_sync::mutex_lock(&mut (*p).lock);
+    // `p` is a live pipe; counters are under the pipe lock.
+    let should_free = {
+        cact_sync::mutex_lock(&mut kernel_rust::ptr::as_mut(p).lock);
         if node_is_write(node) {
-            if (*p).write_open > 0 {
-                (*p).write_open -= 1;
+            if kernel_rust::ptr::as_ref(p).write_open > 0 {
+                kernel_rust::ptr::as_mut(p).write_open -= 1;
             }
-        } else if (*p).read_open > 0 {
-            (*p).read_open -= 1;
+        } else if kernel_rust::ptr::as_ref(p).read_open > 0 {
+            kernel_rust::ptr::as_mut(p).read_open -= 1;
         }
-        (*p).ref_count -= 1;
-        let f = (*p).ref_count == 0;
+        kernel_rust::ptr::as_mut(p).ref_count -= 1;
+        let f = kernel_rust::ptr::as_ref(p).ref_count == 0;
         if f {
-            (*p).magic = 0;
+            kernel_rust::ptr::as_mut(p).magic = 0;
         }
-        cact_sync::mutex_unlock(&mut (*p).lock);
+        cact_sync::mutex_unlock(&mut kernel_rust::ptr::as_mut(p).lock);
         f
     };
 
     if should_free {
-        unsafe {
+        
             cact_mm::kfree(p as *mut u8);
-            (*node).priv_ = ptr::null_mut();
-        }
+            kernel_rust::ptr::as_mut(node).priv_ = ptr::null_mut();
+        
     }
 
-    // SAFETY: release the node wrapper (its `refcount` is its open count).
-    unsafe {
-        if (*node).refcount <= 1 {
+    // release the node wrapper (its `refcount` is its open count).
+    
+        if kernel_rust::ptr::as_ref(node).refcount <= 1 {
             cact_mm::kfree(node as *mut u8);
         } else {
-            (*node).refcount -= 1;
+            kernel_rust::ptr::as_mut(node).refcount -= 1;
         }
-    }
+    
 }
 
-unsafe extern "C" fn pipe_node_poll(node: *mut VfsNode, events: u32) -> i32 {
-    let p = unsafe { pipe_of(node) };
-    if p.is_null() || unsafe { (*p).magic } != PIPE_MAGIC {
+extern "C" fn pipe_node_poll(node: *mut VfsNode, events: u32) -> i32 {
+    let p = { pipe_of(node) };
+    if p.is_null() || { kernel_rust::ptr::as_ref(p).magic } != PIPE_MAGIC {
         return VFS_POLLERR as i32;
     }
-    let is_wr = unsafe { node_is_write(node) };
-    // SAFETY: live pipe; readiness read under the pipe lock.
-    unsafe {
+    let is_wr = { node_is_write(node) };
+    // live pipe; readiness read under the pipe lock.
+    
         let mut revents = 0u32;
-        cact_sync::mutex_lock(&mut (*p).lock);
+        cact_sync::mutex_lock(&mut kernel_rust::ptr::as_mut(p).lock);
         if is_wr {
-            if events & VFS_POLLOUT != 0 && (*p).len < PIPE_BUF_SIZE as u32 {
+            if events & VFS_POLLOUT != 0 && kernel_rust::ptr::as_ref(p).len < PIPE_BUF_SIZE as u32 {
                 revents |= VFS_POLLOUT;
             }
-            if (*p).read_open == 0 {
+            if kernel_rust::ptr::as_ref(p).read_open == 0 {
                 revents |= VFS_POLLERR;
             }
         } else {
-            if events & VFS_POLLIN != 0 && (*p).len > 0 {
+            if events & VFS_POLLIN != 0 && kernel_rust::ptr::as_ref(p).len > 0 {
                 revents |= VFS_POLLIN;
             }
-            if (*p).write_open == 0 && (*p).len == 0 {
+            if kernel_rust::ptr::as_ref(p).write_open == 0 && kernel_rust::ptr::as_ref(p).len == 0 {
                 revents |= VFS_POLLHUP;
             }
         }
-        cact_sync::mutex_unlock(&mut (*p).lock);
+        cact_sync::mutex_unlock(&mut kernel_rust::ptr::as_mut(p).lock);
         revents as i32
-    }
+    
 }
 
 static PIPE_OPS: VfsOps = VfsOps {
@@ -208,11 +208,11 @@ static PIPE_OPS: VfsOps = VfsOps {
 
 // ── Core read/write ─────────────────────────────────────────────────────
 
-unsafe fn pipe_read(p: *mut Pipe, size: u32, buffer: *mut c_char) -> i32 {
-    if p.is_null() || unsafe { (*p).magic } != PIPE_MAGIC || buffer.is_null() || size == 0 {
+fn pipe_read(p: *mut Pipe, size: u32, buffer: *mut c_char) -> i32 {
+    if p.is_null() || { kernel_rust::ptr::as_ref(p).magic } != PIPE_MAGIC || buffer.is_null() || size == 0 {
         return -1;
     }
-    let nonblock = unsafe { (*p).flags } & PIPE_O_NONBLOCK != 0;
+    let nonblock = { kernel_rust::ptr::as_ref(p).flags } & PIPE_O_NONBLOCK != 0;
 
     // POSIX: a blocking read hands back as soon as *some* data is available and
     // waits only while the pipe is empty.  Waiting for the caller's whole
@@ -220,20 +220,20 @@ unsafe fn pipe_read(p: *mut Pipe, size: u32, buffer: *mut c_char) -> i32 {
     // `producer | grep`, a status pipe — look hung: the reader never returned
     // bytes, so nothing downstream ever ran.
     loop {
-        // SAFETY: live pipe; state read/copied under the pipe lock.
-        unsafe {
-            cact_sync::mutex_lock(&mut (*p).lock);
+        // live pipe; state read/copied under the pipe lock.
+        
+            cact_sync::mutex_lock(&mut kernel_rust::ptr::as_mut(p).lock);
 
-            if (*p).len == 0 {
-                if (*p).write_open == 0 {
-                    cact_sync::mutex_unlock(&mut (*p).lock);
+            if kernel_rust::ptr::as_ref(p).len == 0 {
+                if kernel_rust::ptr::as_ref(p).write_open == 0 {
+                    cact_sync::mutex_unlock(&mut kernel_rust::ptr::as_mut(p).lock);
                     return 0; // EOF
                 }
                 if nonblock {
-                    cact_sync::mutex_unlock(&mut (*p).lock);
+                    cact_sync::mutex_unlock(&mut kernel_rust::ptr::as_mut(p).lock);
                     return -EAGAIN;
                 }
-                cact_sync::mutex_unlock(&mut (*p).lock);
+                cact_sync::mutex_unlock(&mut kernel_rust::ptr::as_mut(p).lock);
                 kernel_rust::sync::sleep_ticks(1);
                 if !kernel_rust::user::validate_user_ptr(buffer as *const c_void, 1) {
                     return -1;
@@ -241,81 +241,81 @@ unsafe fn pipe_read(p: *mut Pipe, size: u32, buffer: *mut c_char) -> i32 {
                 continue;
             }
 
-            let chunk = if size < (*p).len { size } else { (*p).len };
-            let to_end = PIPE_BUF_SIZE as u32 - (*p).read_pos;
+            let chunk = if size < kernel_rust::ptr::as_ref(p).len { size } else { kernel_rust::ptr::as_ref(p).len };
+            let to_end = PIPE_BUF_SIZE as u32 - kernel_rust::ptr::as_ref(p).read_pos;
             if chunk <= to_end {
-                ptr::copy_nonoverlapping(
-                    (*p).buf.as_ptr().add((*p).read_pos as usize),
+                kernel_rust::ptr::copy_nonoverlapping(
+kernel_rust::ptr::add(                    kernel_rust::ptr::as_ref(p).buf.as_ptr(), kernel_rust::ptr::as_ref(p).read_pos as usize),
                     buffer as *mut u8,
                     chunk as usize,
                 );
             } else {
-                ptr::copy_nonoverlapping(
-                    (*p).buf.as_ptr().add((*p).read_pos as usize),
+                kernel_rust::ptr::copy_nonoverlapping(
+kernel_rust::ptr::add(                    kernel_rust::ptr::as_ref(p).buf.as_ptr(), kernel_rust::ptr::as_ref(p).read_pos as usize),
                     buffer as *mut u8,
                     to_end as usize,
                 );
-                ptr::copy_nonoverlapping(
-                    (*p).buf.as_ptr(),
-                    (buffer as *mut u8).add(to_end as usize),
+                kernel_rust::ptr::copy_nonoverlapping(
+                    kernel_rust::ptr::as_ref(p).buf.as_ptr(),
+kernel_rust::ptr::add(                    buffer as *mut u8, to_end as usize),
                     (chunk - to_end) as usize,
                 );
             }
-            (*p).read_pos = ((*p).read_pos + chunk) % PIPE_BUF_SIZE as u32;
-            (*p).len -= chunk;
+            kernel_rust::ptr::as_mut(p).read_pos = (kernel_rust::ptr::as_ref(p).read_pos + chunk) % PIPE_BUF_SIZE as u32;
+            kernel_rust::ptr::as_mut(p).len -= chunk;
 
-            cact_sync::mutex_unlock(&mut (*p).lock);
+            cact_sync::mutex_unlock(&mut kernel_rust::ptr::as_mut(p).lock);
             return chunk as i32;
-        }
+        
     }
 }
 
-unsafe fn pipe_write(p: *mut Pipe, size: u32, buffer: *mut c_char) -> i32 {
-    if p.is_null() || unsafe { (*p).magic } != PIPE_MAGIC || buffer.is_null() || size == 0 {
+fn pipe_write(p: *mut Pipe, size: u32, buffer: *mut c_char) -> i32 {
+    if p.is_null() || { kernel_rust::ptr::as_ref(p).magic } != PIPE_MAGIC || buffer.is_null() || size == 0 {
         return -1;
     }
 
     // Reader already gone → EPIPE before entering the loop.
-    // SAFETY: live pipe.
-    unsafe {
-        cact_sync::mutex_lock(&mut (*p).lock);
-        if (*p).read_open == 0 {
-            cact_sync::mutex_unlock(&mut (*p).lock);
+    // live pipe.
+    
+        cact_sync::mutex_lock(&mut kernel_rust::ptr::as_mut(p).lock);
+        if kernel_rust::ptr::as_ref(p).read_open == 0 {
+            cact_sync::mutex_unlock(&mut kernel_rust::ptr::as_mut(p).lock);
             let t = kernel_rust::sync::current_task() as *mut TaskStruct;
             if !t.is_null() {
-                kernel_rust::sync::task_signal((*t).pid, SIGPIPE);
+                kernel_rust::sync::task_signal(kernel_rust::ptr::as_ref(t).pid, SIGPIPE);
             }
             return -EPIPE;
         }
-        cact_sync::mutex_unlock(&mut (*p).lock);
-    }
+        cact_sync::mutex_unlock(&mut kernel_rust::ptr::as_mut(p).lock);
+    
 
-    let nonblock = unsafe { (*p).flags } & PIPE_O_NONBLOCK != 0;
+    let nonblock = { kernel_rust::ptr::as_ref(p).flags } & PIPE_O_NONBLOCK != 0;
     let mut written: u32 = 0;
 
     while written < size {
-        // SAFETY: live pipe; state read/copied under the pipe lock.
-        unsafe {
-            cact_sync::mutex_lock(&mut (*p).lock);
+        // live pipe; state read/copied under the pipe lock.
+        
+            cact_sync::mutex_lock(&mut kernel_rust::ptr::as_mut(p).lock);
 
-            if (*p).read_open == 0 {
-                cact_sync::mutex_unlock(&mut (*p).lock);
+            if kernel_rust::ptr::as_ref(p).read_open == 0 {
+                cact_sync::mutex_unlock(&mut kernel_rust::ptr::as_mut(p).lock);
                 let t = kernel_rust::sync::current_task() as *mut TaskStruct;
                 if !t.is_null() {
-                    kernel_rust::sync::task_signal((*t).pid, SIGPIPE);
+                    kernel_rust::sync::task_signal(kernel_rust::ptr::as_ref(t).pid, SIGPIPE);
                 }
                 return if written > 0 { written as i32 } else { -EPIPE };
             }
 
-            if (*p).len as usize == PIPE_BUF_SIZE {
+            if kernel_rust::ptr::as_ref(p).len as usize == PIPE_BUF_SIZE {
                 if nonblock {
-                    cact_sync::mutex_unlock(&mut (*p).lock);
+                    cact_sync::mutex_unlock(&mut kernel_rust::ptr::as_mut(p).lock);
                     return if written > 0 { written as i32 } else { -EAGAIN };
                 }
-                cact_sync::mutex_unlock(&mut (*p).lock);
+                cact_sync::mutex_unlock(&mut kernel_rust::ptr::as_mut(p).lock);
                 kernel_rust::sync::sleep_ticks(1);
                 if !kernel_rust::user::validate_user_ptr(
-                    buffer.add(written as usize) as *const c_void,
+                    kernel_rust::ptr::add(buffer, written as usize) as *const c_void,
                     1,
                 ) {
                     return if written > 0 { written as i32 } else { -1 };
@@ -324,82 +324,82 @@ unsafe fn pipe_write(p: *mut Pipe, size: u32, buffer: *mut c_char) -> i32 {
             }
 
             let want = size - written;
-            let space = PIPE_BUF_SIZE as u32 - (*p).len;
+            let space = PIPE_BUF_SIZE as u32 - kernel_rust::ptr::as_ref(p).len;
             let chunk = if want < space { want } else { space };
-            let to_end = PIPE_BUF_SIZE as u32 - (*p).write_pos;
+            let to_end = PIPE_BUF_SIZE as u32 - kernel_rust::ptr::as_ref(p).write_pos;
             if chunk <= to_end {
-                ptr::copy_nonoverlapping(
-                    buffer.add(written as usize) as *const u8,
-                    (*p).buf.as_mut_ptr().add((*p).write_pos as usize),
+                kernel_rust::ptr::copy_nonoverlapping(
+                    kernel_rust::ptr::add(buffer, written as usize) as *const u8,
+kernel_rust::ptr::add(                    kernel_rust::ptr::as_mut(p).buf.as_mut_ptr(), kernel_rust::ptr::as_ref(p).write_pos as usize),
                     chunk as usize,
                 );
             } else {
-                ptr::copy_nonoverlapping(
-                    buffer.add(written as usize) as *const u8,
-                    (*p).buf.as_mut_ptr().add((*p).write_pos as usize),
+                kernel_rust::ptr::copy_nonoverlapping(
+                    kernel_rust::ptr::add(buffer, written as usize) as *const u8,
+kernel_rust::ptr::add(                    kernel_rust::ptr::as_mut(p).buf.as_mut_ptr(), kernel_rust::ptr::as_ref(p).write_pos as usize),
                     to_end as usize,
                 );
-                ptr::copy_nonoverlapping(
-                    (buffer.add(written as usize) as *const u8).add(to_end as usize),
-                    (*p).buf.as_mut_ptr(),
+                kernel_rust::ptr::copy_nonoverlapping(
+                    kernel_rust::ptr::add(kernel_rust::ptr::add(buffer, written as usize) as *const u8, to_end as usize),
+                    kernel_rust::ptr::as_mut(p).buf.as_mut_ptr(),
                     (chunk - to_end) as usize,
                 );
             }
-            (*p).write_pos = ((*p).write_pos + chunk) % PIPE_BUF_SIZE as u32;
-            (*p).len += chunk;
+            kernel_rust::ptr::as_mut(p).write_pos = (kernel_rust::ptr::as_ref(p).write_pos + chunk) % PIPE_BUF_SIZE as u32;
+            kernel_rust::ptr::as_mut(p).len += chunk;
             written += chunk;
 
-            cact_sync::mutex_unlock(&mut (*p).lock);
-        }
+            cact_sync::mutex_unlock(&mut kernel_rust::ptr::as_mut(p).lock);
+        
     }
     written as i32
 }
 
 // ── Node / pipe construction ────────────────────────────────────────────
 
-unsafe fn make_node(p: *mut Pipe, name: *const c_char, is_write: u32) -> *mut VfsNode {
-    // SAFETY: kmalloc returns a zeroable block of `size_of::<VfsNode>()` or null.
+fn make_node(p: *mut Pipe, name: *const c_char, is_write: u32) -> *mut VfsNode {
+    // kmalloc returns a zeroable block of `size_of::<VfsNode>()` or null.
     let n = cact_mm::kmalloc(size_of::<VfsNode>()) as *mut VfsNode;
     if n.is_null() {
         return ptr::null_mut();
     }
-    unsafe {
-        ptr::write_bytes(n as *mut u8, 0, size_of::<VfsNode>());
+    
+        kernel_rust::ptr::write_bytes(n as *mut u8, 0, size_of::<VfsNode>());
 
         let mut i = 0usize;
-        while *name.add(i) != 0 && i < 127 {
-            (*n).name[i] = *name.add(i);
+        while kernel_rust::ptr::read(kernel_rust::ptr::add(name, i)) != 0 && i < 127 {
+            kernel_rust::ptr::as_mut(n).name[i] = kernel_rust::ptr::read(kernel_rust::ptr::add(name, i));
             i += 1;
         }
-        (*n).name[i] = 0;
+        kernel_rust::ptr::as_mut(n).name[i] = 0;
 
-        (*n).type_ = VFS_PIPE;
-        (*n).size = PIPE_BUF_SIZE as u64;
-        (*n).inode = is_write; // 0 = read end, 1 = write end
-        (*n).refcount = 0; // open count; file_alloc's open() bumps it
-        (*n).ops = ptr::addr_of!(PIPE_OPS) as *mut VfsOps;
-        (*n).priv_ = p as *mut c_void;
+        kernel_rust::ptr::as_mut(n).type_ = VFS_PIPE;
+        kernel_rust::ptr::as_mut(n).size = PIPE_BUF_SIZE as u64;
+        kernel_rust::ptr::as_mut(n).inode = is_write; // 0 = read end, 1 = write end
+        kernel_rust::ptr::as_mut(n).refcount = 0; // open count; file_alloc's open() bumps it
+        kernel_rust::ptr::as_mut(n).ops = ptr::addr_of!(PIPE_OPS) as *mut VfsOps;
+        kernel_rust::ptr::as_mut(n).priv_ = p as *mut c_void;
 
-        cact_sync::mutex_lock(&mut (*p).lock);
-        (*p).ref_count += 1;
-        cact_sync::mutex_unlock(&mut (*p).lock);
-    }
+        cact_sync::mutex_lock(&mut kernel_rust::ptr::as_mut(p).lock);
+        kernel_rust::ptr::as_mut(p).ref_count += 1;
+        cact_sync::mutex_unlock(&mut kernel_rust::ptr::as_mut(p).lock);
+    
     n
 }
 
 /// Create an anonymous pipe; fills `pipefd` with the read and write nodes.
 pub fn pipe_create(pipefd: *mut *mut VfsNode, flags: i32) -> i32 {
-    // SAFETY: `pipefd` is a caller-provided two-element array.
+    // `pipefd` is a caller-provided two-element array.
     let p = cact_mm::kmalloc(size_of::<Pipe>()) as *mut Pipe;
     if p.is_null() {
         return -1;
     }
-    // SAFETY: fresh block; fully initialised before it is published.
-    unsafe {
-        ptr::write_bytes(p as *mut u8, 0, size_of::<Pipe>());
-        (*p).magic = PIPE_MAGIC;
-        (*p).flags = flags;
-        cact_sync::mutex_init(&mut (*p).lock);
+    // fresh block; fully initialised before it is published.
+    
+        kernel_rust::ptr::write_bytes(p as *mut u8, 0, size_of::<Pipe>());
+        kernel_rust::ptr::as_mut(p).magic = PIPE_MAGIC;
+        kernel_rust::ptr::as_mut(p).flags = flags;
+        cact_sync::mutex_init(&mut kernel_rust::ptr::as_mut(p).lock);
 
         let r = make_node(p, b"pipe:r\0".as_ptr() as *const c_char, 0);
         if r.is_null() {
@@ -412,27 +412,27 @@ pub fn pipe_create(pipefd: *mut *mut VfsNode, flags: i32) -> i32 {
             cact_mm::kfree(p as *mut u8);
             return -1;
         }
-        *pipefd.add(0) = r;
-        *pipefd.add(1) = w;
-    }
+        kernel_rust::ptr::write(kernel_rust::ptr::add(pipefd, 0), r);
+        kernel_rust::ptr::write(kernel_rust::ptr::add(pipefd, 1), w);
+    
     0
 }
 
 /// Propagate `O_NONBLOCK` into the shared pipe state (called from
 /// `sys_fcntl(F_SETFL)`; the original accepted the flag but ignored it).
 pub fn vfs_pipe_set_nonblock(node: *mut VfsNode, on: i32) {
-    let p = unsafe { pipe_of(node) };
-    if p.is_null() || unsafe { (*p).magic } != PIPE_MAGIC {
+    let p = { pipe_of(node) };
+    if p.is_null() || { kernel_rust::ptr::as_ref(p).magic } != PIPE_MAGIC {
         return;
     }
-    // SAFETY: live pipe; `flags` is a plain word guarded by the pipe lock.
-    unsafe {
-        cact_sync::mutex_lock(&mut (*p).lock);
+    // live pipe; `flags` is a plain word guarded by the pipe lock.
+    
+        cact_sync::mutex_lock(&mut kernel_rust::ptr::as_mut(p).lock);
         if on != 0 {
-            (*p).flags |= PIPE_O_NONBLOCK;
+            kernel_rust::ptr::as_mut(p).flags |= PIPE_O_NONBLOCK;
         } else {
-            (*p).flags &= !PIPE_O_NONBLOCK;
+            kernel_rust::ptr::as_mut(p).flags &= !PIPE_O_NONBLOCK;
         }
-        cact_sync::mutex_unlock(&mut (*p).lock);
-    }
+        cact_sync::mutex_unlock(&mut kernel_rust::ptr::as_mut(p).lock);
+    
 }

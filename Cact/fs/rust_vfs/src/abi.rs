@@ -111,34 +111,34 @@ const _: () = assert!(core::mem::size_of::<CactStatfs>() == 32);
 /// Per-filesystem operations table (`vfs_ops_t`, 25 slots / 100 bytes).
 #[repr(C)]
 pub struct VfsOps {
-    pub read:           Option<unsafe extern "C" fn(*mut VfsNode, u64, u32, *mut c_char) -> i32>, // 0
-    pub write:          Option<unsafe extern "C" fn(*mut VfsNode, u64, u32, *mut c_char) -> i32>, // 1
-    pub open:           Option<unsafe extern "C" fn(*mut VfsNode)>, // 2
-    pub close:          Option<unsafe extern "C" fn(*mut VfsNode)>, // 3
-    pub walk:           Option<unsafe extern "C" fn(*mut VfsNode, *const c_char) -> *mut VfsNode>, // 4
-    pub readdir:        Option<unsafe extern "C" fn(*mut VfsNode, u32) -> *mut VfsDirent>, // 5
-    pub listdir:        Option<unsafe extern "C" fn(*mut VfsNode)>, // 6
-    pub create:         Option<unsafe extern "C" fn(*mut VfsNode, *const c_char) -> i32>, // 7
-    pub delete:         Option<unsafe extern "C" fn(*mut VfsNode, *const c_char) -> i32>, // 8
-    pub mkdir:          Option<unsafe extern "C" fn(*mut VfsNode, *const c_char) -> i32>, // 9
-    pub rmdir:          Option<unsafe extern "C" fn(*mut VfsNode, *const c_char) -> i32>, // 10
-    pub rename:         Option<unsafe extern "C" fn(*mut VfsNode, *const c_char, *const c_char) -> i32>, // 11
-    pub symlink:        Option<unsafe extern "C" fn(*mut VfsNode, *const c_char, *const c_char) -> i32>, // 12
-    pub link:           Option<unsafe extern "C" fn(*mut VfsNode, *const c_char, *mut VfsNode) -> i32>, // 13
-    pub unlink:         Option<unsafe extern "C" fn(*mut VfsNode, *const c_char) -> i32>, // 14
-    pub readlink:       Option<unsafe extern "C" fn(*mut VfsNode, *mut c_char, u32) -> i32>, // 15
-    pub ioctl:          Option<unsafe extern "C" fn(*mut VfsNode, u32, *mut c_void) -> i32>, // 16
-    pub mmap_backing:   Option<unsafe extern "C" fn(*mut VfsNode, u32, u32, *mut i32, *mut u32) -> i32>, // 17
-    pub truncate:       Option<unsafe extern "C" fn(*mut VfsNode, u64) -> i32>, // 18
-    pub chmod:          Option<unsafe extern "C" fn(*mut VfsNode, u32) -> i32>, // 19
-    pub chown:          Option<unsafe extern "C" fn(*mut VfsNode, u32, u32) -> i32>, // 20
-    pub mknod:          Option<unsafe extern "C" fn(*mut VfsNode, *const c_char, u32, u32) -> i32>, // 21
-    pub stat:           Option<unsafe extern "C" fn(*mut VfsNode, *mut CactStat) -> i32>, // 22
-    pub poll:           Option<unsafe extern "C" fn(*mut VfsNode, u32) -> i32>, // 23
-    pub lseek:          Option<unsafe extern "C" fn(*mut VfsNode, i64, i32, *mut u64) -> i32>, // 24
+    pub read:           Option<extern "C" fn(*mut VfsNode, u64, u32, *mut c_char) -> i32>, // 0
+    pub write:          Option<extern "C" fn(*mut VfsNode, u64, u32, *mut c_char) -> i32>, // 1
+    pub open:           Option<extern "C" fn(*mut VfsNode)>, // 2
+    pub close:          Option<extern "C" fn(*mut VfsNode)>, // 3
+    pub walk:           Option<extern "C" fn(*mut VfsNode, *const c_char) -> *mut VfsNode>, // 4
+    pub readdir:        Option<extern "C" fn(*mut VfsNode, u32) -> *mut VfsDirent>, // 5
+    pub listdir:        Option<extern "C" fn(*mut VfsNode)>, // 6
+    pub create:         Option<extern "C" fn(*mut VfsNode, *const c_char) -> i32>, // 7
+    pub delete:         Option<extern "C" fn(*mut VfsNode, *const c_char) -> i32>, // 8
+    pub mkdir:          Option<extern "C" fn(*mut VfsNode, *const c_char) -> i32>, // 9
+    pub rmdir:          Option<extern "C" fn(*mut VfsNode, *const c_char) -> i32>, // 10
+    pub rename:         Option<extern "C" fn(*mut VfsNode, *const c_char, *const c_char) -> i32>, // 11
+    pub symlink:        Option<extern "C" fn(*mut VfsNode, *const c_char, *const c_char) -> i32>, // 12
+    pub link:           Option<extern "C" fn(*mut VfsNode, *const c_char, *mut VfsNode) -> i32>, // 13
+    pub unlink:         Option<extern "C" fn(*mut VfsNode, *const c_char) -> i32>, // 14
+    pub readlink:       Option<extern "C" fn(*mut VfsNode, *mut c_char, u32) -> i32>, // 15
+    pub ioctl:          Option<extern "C" fn(*mut VfsNode, u32, *mut c_void) -> i32>, // 16
+    pub mmap_backing:   Option<extern "C" fn(*mut VfsNode, u32, u32, *mut i32, *mut u32) -> i32>, // 17
+    pub truncate:       Option<extern "C" fn(*mut VfsNode, u64) -> i32>, // 18
+    pub chmod:          Option<extern "C" fn(*mut VfsNode, u32) -> i32>, // 19
+    pub chown:          Option<extern "C" fn(*mut VfsNode, u32, u32) -> i32>, // 20
+    pub mknod:          Option<extern "C" fn(*mut VfsNode, *const c_char, u32, u32) -> i32>, // 21
+    pub stat:           Option<extern "C" fn(*mut VfsNode, *mut CactStat) -> i32>, // 22
+    pub poll:           Option<extern "C" fn(*mut VfsNode, u32) -> i32>, // 23
+    pub lseek:          Option<extern "C" fn(*mut VfsNode, i64, i32, *mut u64) -> i32>, // 24
     /// Cross-directory rename for directories (appended last; NULL = the FS
     /// cannot move a directory across directories, so the VFS returns -EINVAL).
-    pub rename2:        Option<unsafe extern "C" fn(*mut VfsNode, *const c_char, *mut VfsNode, *const c_char) -> i32>, // 25
+    pub rename2:        Option<extern "C" fn(*mut VfsNode, *const c_char, *mut VfsNode, *const c_char) -> i32>, // 25
 }
 
 const _: () = assert!(core::mem::size_of::<VfsOps>() == 208);
@@ -201,12 +201,12 @@ const _: () = assert!(core::mem::offset_of!(File, priv_) == 32);
 /// keeps per-`open()` state in `file_t.priv`, shared by `dup()`d descriptors.
 #[repr(C)]
 pub struct VfsFileOps {
-    pub read:    Option<unsafe extern "C" fn(*mut VfsNode, *mut c_void, u64, u32, *mut c_char) -> i32>,
-    pub write:   Option<unsafe extern "C" fn(*mut VfsNode, *mut c_void, u64, u32, *mut c_char) -> i32>,
-    pub ioctl:   Option<unsafe extern "C" fn(*mut VfsNode, *mut c_void, u32, *mut c_void) -> i32>,
-    pub poll:    Option<unsafe extern "C" fn(*mut VfsNode, *mut c_void, u32) -> i32>,
-    pub open:    Option<unsafe extern "C" fn(*mut VfsNode, *mut File)>,
-    pub release: Option<unsafe extern "C" fn(*mut VfsNode, *mut File)>,
+    pub read:    Option<extern "C" fn(*mut VfsNode, *mut c_void, u64, u32, *mut c_char) -> i32>,
+    pub write:   Option<extern "C" fn(*mut VfsNode, *mut c_void, u64, u32, *mut c_char) -> i32>,
+    pub ioctl:   Option<extern "C" fn(*mut VfsNode, *mut c_void, u32, *mut c_void) -> i32>,
+    pub poll:    Option<extern "C" fn(*mut VfsNode, *mut c_void, u32) -> i32>,
+    pub open:    Option<extern "C" fn(*mut VfsNode, *mut File)>,
+    pub release: Option<extern "C" fn(*mut VfsNode, *mut File)>,
 }
 
 const _: () = assert!(core::mem::size_of::<VfsFileOps>() == 48);

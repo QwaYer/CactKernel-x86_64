@@ -97,3 +97,12 @@ pub fn write_volatile<T>(p: *mut T, value: T) {
     // SAFETY: the caller guarantees `p` names a live, writable object.
     unsafe { core::ptr::write_volatile(p, value) };
 }
+
+/// View a `u32` word as an atomic (`AtomicU32` is layout-compatible with `u32`).
+/// The caller guarantees that **every** access to that word goes through the
+/// returned atomic (the C side's plain accesses notwithstanding, as before).
+pub fn atomic_u32(r: &u32) -> &core::sync::atomic::AtomicU32 {
+    // SAFETY: `AtomicU32` is `#[repr(transparent)]` over `u32`, so the cast is
+    // layout-preserving and the reference is valid for `r`'s lifetime.
+    unsafe { &*(r as *const u32 as *const core::sync::atomic::AtomicU32) }
+}

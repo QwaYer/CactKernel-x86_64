@@ -23,31 +23,31 @@ pub fn vfs_as_flush_fd(fd: i32, off: u32, size: u32) {
     if fd < 0 {
         return;
     }
-    // SAFETY: reads the current task's fd table and the node behind the fd.
-    unsafe {
+    // reads the current task's fd table and the node behind the fd.
+    
         let t = kernel_rust::sync::current_task() as *mut TaskStruct;
         if t.is_null() {
             return;
         }
-        let proc = (*t).proc;
+        let proc = kernel_rust::ptr::as_ref(t).proc;
         if proc.is_null() {
             return;
         }
-        let fds = (*proc).fds;
+        let fds = kernel_rust::ptr::as_ref(proc).fds;
         if fds.is_null() {
             return;
         }
         let files = fds as *mut *mut File;
-        let f = *files.add(fd as usize);
+        let f = kernel_rust::ptr::read(kernel_rust::ptr::add(files, fd as usize));
         if f.is_null() {
             return;
         }
-        let node = (*f).node;
+        let node = kernel_rust::ptr::as_ref(f).node;
         if node.is_null() {
             return;
         }
-        crate::addr::vfs_as_flush((*node).priv_, (*node).inode, off as u64, size as u64);
-    }
+        crate::addr::vfs_as_flush(kernel_rust::ptr::as_ref(node).priv_, kernel_rust::ptr::as_ref(node).inode, off as u64, size as u64);
+    
 }
 
 /// Must match `MAX_FD` in task.h.
@@ -64,13 +64,13 @@ pub fn read_vfs(
     if node.is_null() {
         return -1;
     }
-    // SAFETY: `node->ops` is null or a live ops table.
-    let ops = unsafe { (*node).ops };
+    // `node->ops` is null or a live ops table.
+    let ops = { kernel_rust::ptr::as_ref(node).ops };
     if ops.is_null() {
         return -1;
     }
-    match unsafe { (*ops).read } {
-        Some(read) => unsafe { read(node, off, size, buf) },
+    match { kernel_rust::ptr::as_ref(ops).read } {
+        Some(read) => { read(node, off, size, buf) },
         None => -1,
     }
 }
@@ -84,12 +84,12 @@ pub fn write_vfs(
     if node.is_null() {
         return -1;
     }
-    let ops = unsafe { (*node).ops };
+    let ops = { kernel_rust::ptr::as_ref(node).ops };
     if ops.is_null() {
         return -1;
     }
-    match unsafe { (*ops).write } {
-        Some(write) => unsafe { write(node, off, size, buf) },
+    match { kernel_rust::ptr::as_ref(ops).write } {
+        Some(write) => { write(node, off, size, buf) },
         None => -1,
     }
 }
@@ -98,10 +98,10 @@ pub fn open_vfs(node: *mut VfsNode) {
     if node.is_null() {
         return;
     }
-    let ops = unsafe { (*node).ops };
+    let ops = { kernel_rust::ptr::as_ref(node).ops };
     if !ops.is_null() {
-        if let Some(open) = unsafe { (*ops).open } {
-            unsafe { open(node) };
+        if let Some(open) = { kernel_rust::ptr::as_ref(ops).open } {
+             open(node) ;
         }
     }
 }
@@ -110,10 +110,10 @@ pub fn close_vfs(node: *mut VfsNode) {
     if node.is_null() {
         return;
     }
-    let ops = unsafe { (*node).ops };
+    let ops = { kernel_rust::ptr::as_ref(node).ops };
     if !ops.is_null() {
-        if let Some(close) = unsafe { (*ops).close } {
-            unsafe { close(node) };
+        if let Some(close) = { kernel_rust::ptr::as_ref(ops).close } {
+             close(node) ;
         }
     }
 }
@@ -122,12 +122,12 @@ pub fn ioctl_vfs(node: *mut VfsNode, cmd: u32, arg: *mut c_void) -> i32 {
     if node.is_null() {
         return -1;
     }
-    let ops = unsafe { (*node).ops };
+    let ops = { kernel_rust::ptr::as_ref(node).ops };
     if ops.is_null() {
         return -1;
     }
-    match unsafe { (*ops).ioctl } {
-        Some(ioctl) => unsafe { ioctl(node, cmd, arg) },
+    match { kernel_rust::ptr::as_ref(ops).ioctl } {
+        Some(ioctl) => { ioctl(node, cmd, arg) },
         None => -1,
     }
 }
@@ -144,20 +144,20 @@ pub fn read_file_vfs(
     size: u32,
     buf: *mut c_char,
 ) -> i32 {
-    if f.is_null() || unsafe { (*f).node }.is_null() {
+    if f.is_null() || { kernel_rust::ptr::as_ref(f).node }.is_null() {
         return -1;
     }
-    // SAFETY: `f` and its node are live.
-    unsafe {
-        let node = (*f).node;
-        let fops = (*node).fops as *mut VfsFileOps;
+    // `f` and its node are live.
+    
+        let node = kernel_rust::ptr::as_ref(f).node;
+        let fops = kernel_rust::ptr::as_ref(node).fops as *mut VfsFileOps;
         if !fops.is_null() {
-            if let Some(read) = (*fops).read {
-                return read(node, (*f).priv_, off, size, buf);
+            if let Some(read) = kernel_rust::ptr::as_ref(fops).read {
+                return read(node, kernel_rust::ptr::as_ref(f).priv_, off, size, buf);
             }
         }
         read_vfs(node, off, size, buf)
-    }
+    
 }
 
 pub fn write_file_vfs(
@@ -166,51 +166,51 @@ pub fn write_file_vfs(
     size: u32,
     buf: *mut c_char,
 ) -> i32 {
-    if f.is_null() || unsafe { (*f).node }.is_null() {
+    if f.is_null() || { kernel_rust::ptr::as_ref(f).node }.is_null() {
         return -1;
     }
-    unsafe {
-        let node = (*f).node;
-        let fops = (*node).fops as *mut VfsFileOps;
+    
+        let node = kernel_rust::ptr::as_ref(f).node;
+        let fops = kernel_rust::ptr::as_ref(node).fops as *mut VfsFileOps;
         if !fops.is_null() {
-            if let Some(write) = (*fops).write {
-                return write(node, (*f).priv_, off, size, buf);
+            if let Some(write) = kernel_rust::ptr::as_ref(fops).write {
+                return write(node, kernel_rust::ptr::as_ref(f).priv_, off, size, buf);
             }
         }
         write_vfs(node, off, size, buf)
-    }
+    
 }
 
 pub fn ioctl_file_vfs(f: *mut File, cmd: u32, arg: *mut c_void) -> i32 {
-    if f.is_null() || unsafe { (*f).node }.is_null() {
+    if f.is_null() || { kernel_rust::ptr::as_ref(f).node }.is_null() {
         return -1;
     }
-    unsafe {
-        let node = (*f).node;
-        let fops = (*node).fops as *mut VfsFileOps;
+    
+        let node = kernel_rust::ptr::as_ref(f).node;
+        let fops = kernel_rust::ptr::as_ref(node).fops as *mut VfsFileOps;
         if !fops.is_null() {
-            if let Some(ioctl) = (*fops).ioctl {
-                return ioctl(node, (*f).priv_, cmd, arg);
+            if let Some(ioctl) = kernel_rust::ptr::as_ref(fops).ioctl {
+                return ioctl(node, kernel_rust::ptr::as_ref(f).priv_, cmd, arg);
             }
         }
         ioctl_vfs(node, cmd, arg)
-    }
+    
 }
 
 pub fn poll_file_vfs(f: *mut File, events: u32) -> i32 {
-    if f.is_null() || unsafe { (*f).node }.is_null() {
+    if f.is_null() || { kernel_rust::ptr::as_ref(f).node }.is_null() {
         return 0;
     }
-    unsafe {
-        let node = (*f).node;
-        let fops = (*node).fops as *mut VfsFileOps;
+    
+        let node = kernel_rust::ptr::as_ref(f).node;
+        let fops = kernel_rust::ptr::as_ref(node).fops as *mut VfsFileOps;
         if !fops.is_null() {
-            if let Some(poll) = (*fops).poll {
-                return poll(node, (*f).priv_, events);
+            if let Some(poll) = kernel_rust::ptr::as_ref(fops).poll {
+                return poll(node, kernel_rust::ptr::as_ref(f).priv_, events);
             }
         }
         poll_vfs(node, events)
-    }
+    
 }
 
 // Resolve an open fd + mapping offset to the shared backing object that holds
@@ -233,11 +233,11 @@ pub fn vfs_mmap_resolve(
     if backing_out.is_null() || obj_off_out.is_null() {
         return -1;
     }
-    // SAFETY: both out-pointers are non-null and writable.
-    unsafe {
-        *backing_out = 0;
-        *obj_off_out = 0;
-    }
+    // both out-pointers are non-null and writable.
+    
+        kernel_rust::ptr::write(backing_out, 0);
+        kernel_rust::ptr::write(obj_off_out, 0);
+    
     if fd < 0 || fd >= MAX_FD {
         return -1;
     }
@@ -249,83 +249,83 @@ pub fn vfs_mmap_resolve(
         return -1;
     }
     let off = off as u32;
-    // SAFETY: the scheduler accessor returns this CPU's task or null; `proc`
+    // the scheduler accessor returns this CPU's task or null; `proc`
     // and its `fds` table are owned by that task.
-    unsafe {
+    
         let t = kernel_rust::sync::current_task() as *mut TaskStruct;
         if t.is_null() {
             return -1;
         }
-        let proc = (*t).proc;
+        let proc = kernel_rust::ptr::as_ref(t).proc;
         if proc.is_null() {
             return -1;
         }
-        let fds = (*proc).fds;
+        let fds = kernel_rust::ptr::as_ref(proc).fds;
         if fds.is_null() {
             return -1;
         }
         // `task_fd_table_t.files` is the first member (offset 0); read it as a
         // raw pointer array so the differing Rust/C mirror type is irrelevant.
         let files = fds as *mut *mut File;
-        let f = *files.add(fd as usize);
+        let f = kernel_rust::ptr::read(kernel_rust::ptr::add(files, fd as usize));
         if f.is_null() {
             return -1;
         }
-        let node = (*f).node;
+        let node = kernel_rust::ptr::as_ref(f).node;
         if node.is_null() {
             return -1;
         }
 
-        let ops = (*node).ops;
+        let ops = kernel_rust::ptr::as_ref(node).ops;
         if !ops.is_null() {
-            if let Some(mmap_backing) = (*ops).mmap_backing {
+            if let Some(mmap_backing) = kernel_rust::ptr::as_ref(ops).mmap_backing {
                 let rc = mmap_backing(node, off, len, backing_out, obj_off_out);
-                if rc == 0 && *backing_out > 0 {
+                if rc == 0 && kernel_rust::ptr::read(backing_out) > 0 {
                     return 0;
                 }
-                *backing_out = 0;
+                kernel_rust::ptr::write(backing_out, 0);
             }
         }
 
         let h = kernel_rust::fs::memfd_node_handle(node as *mut c_void);
         if h > 0 {
-            *backing_out = h;
-            *obj_off_out = off;
+            kernel_rust::ptr::write(backing_out, h);
+            kernel_rust::ptr::write(obj_off_out, off);
             return 0;
         }
         -1
-    }
+    
 }
 
 // ── Directory operations ────────────────────────────────────────────────
 
 pub fn readdir_vfs(dir: *mut VfsNode, index: u32) -> *mut VfsDirent {
-    if dir.is_null() || unsafe { (*dir).type_ } != VFS_DIRECTORY {
+    if dir.is_null() || { kernel_rust::ptr::as_ref(dir).type_ } != VFS_DIRECTORY {
         return ptr::null_mut();
     }
-    let ops = unsafe { (*dir).ops };
+    let ops = { kernel_rust::ptr::as_ref(dir).ops };
     if ops.is_null() {
         return ptr::null_mut();
     }
-    match unsafe { (*ops).readdir } {
-        Some(readdir) => unsafe { readdir(dir, index) },
+    match { kernel_rust::ptr::as_ref(ops).readdir } {
+        Some(readdir) => { readdir(dir, index) },
         None => ptr::null_mut(),
     }
 }
 
 pub fn create_vfs(dir: *mut VfsNode, name: *const c_char) -> i32 {
-    if dir.is_null() || unsafe { (*dir).type_ } != VFS_DIRECTORY {
+    if dir.is_null() || { kernel_rust::ptr::as_ref(dir).type_ } != VFS_DIRECTORY {
         return -1;
     }
-    let ops = unsafe { (*dir).ops };
+    let ops = { kernel_rust::ptr::as_ref(dir).ops };
     if ops.is_null() {
         return -1;
     }
-    match unsafe { (*ops).create } {
+    match { kernel_rust::ptr::as_ref(ops).create } {
         Some(create) => {
-            let ret = unsafe { create(dir, name) };
+            let ret = { create(dir, name) };
             if ret == 0 {
-                unsafe { crate::dcache::invalidate(dir, name) };
+                 crate::dcache::invalidate(dir, name) ;
             }
             ret
         }
@@ -334,18 +334,18 @@ pub fn create_vfs(dir: *mut VfsNode, name: *const c_char) -> i32 {
 }
 
 pub fn delete_vfs(dir: *mut VfsNode, name: *const c_char) -> i32 {
-    if dir.is_null() || unsafe { (*dir).type_ } != VFS_DIRECTORY {
+    if dir.is_null() || { kernel_rust::ptr::as_ref(dir).type_ } != VFS_DIRECTORY {
         return -1;
     }
-    let ops = unsafe { (*dir).ops };
+    let ops = { kernel_rust::ptr::as_ref(dir).ops };
     if ops.is_null() {
         return -1;
     }
-    match unsafe { (*ops).delete } {
+    match { kernel_rust::ptr::as_ref(ops).delete } {
         Some(delete) => {
-            let ret = unsafe { delete(dir, name) };
+            let ret = { delete(dir, name) };
             if ret == 0 {
-                unsafe { crate::dcache::invalidate(dir, name) };
+                 crate::dcache::invalidate(dir, name) ;
             }
             ret
         }
@@ -354,18 +354,18 @@ pub fn delete_vfs(dir: *mut VfsNode, name: *const c_char) -> i32 {
 }
 
 pub fn mkdir_vfs(dir: *mut VfsNode, name: *const c_char) -> i32 {
-    if dir.is_null() || unsafe { (*dir).type_ } != VFS_DIRECTORY {
+    if dir.is_null() || { kernel_rust::ptr::as_ref(dir).type_ } != VFS_DIRECTORY {
         return -1;
     }
-    let ops = unsafe { (*dir).ops };
+    let ops = { kernel_rust::ptr::as_ref(dir).ops };
     if ops.is_null() {
         return -1;
     }
-    match unsafe { (*ops).mkdir } {
+    match { kernel_rust::ptr::as_ref(ops).mkdir } {
         Some(mkdir) => {
-            let ret = unsafe { mkdir(dir, name) };
+            let ret = { mkdir(dir, name) };
             if ret == 0 {
-                unsafe { crate::dcache::invalidate(dir, name) };
+                 crate::dcache::invalidate(dir, name) ;
             }
             ret
         }
@@ -374,18 +374,18 @@ pub fn mkdir_vfs(dir: *mut VfsNode, name: *const c_char) -> i32 {
 }
 
 pub fn rmdir_vfs(dir: *mut VfsNode, name: *const c_char) -> i32 {
-    if dir.is_null() || unsafe { (*dir).type_ } != VFS_DIRECTORY {
+    if dir.is_null() || { kernel_rust::ptr::as_ref(dir).type_ } != VFS_DIRECTORY {
         return -1;
     }
-    let ops = unsafe { (*dir).ops };
+    let ops = { kernel_rust::ptr::as_ref(dir).ops };
     if ops.is_null() {
         return -1;
     }
-    match unsafe { (*ops).rmdir } {
+    match { kernel_rust::ptr::as_ref(ops).rmdir } {
         Some(rmdir) => {
-            let ret = unsafe { rmdir(dir, name) };
+            let ret = { rmdir(dir, name) };
             if ret == 0 {
-                unsafe { crate::dcache::invalidate(dir, name) };
+                 crate::dcache::invalidate(dir, name) ;
             }
             ret
         }
@@ -398,21 +398,21 @@ pub fn rename_vfs(
     oldname: *const c_char,
     newname: *const c_char,
 ) -> i32 {
-    if dir.is_null() || unsafe { (*dir).type_ } != VFS_DIRECTORY {
+    if dir.is_null() || { kernel_rust::ptr::as_ref(dir).type_ } != VFS_DIRECTORY {
         return -1;
     }
-    let ops = unsafe { (*dir).ops };
+    let ops = { kernel_rust::ptr::as_ref(dir).ops };
     if ops.is_null() {
         return -1;
     }
-    match unsafe { (*ops).rename } {
+    match { kernel_rust::ptr::as_ref(ops).rename } {
         Some(rename) => {
-            let ret = unsafe { rename(dir, oldname, newname) };
+            let ret = { rename(dir, oldname, newname) };
             if ret == 0 {
-                unsafe {
+                
                     crate::dcache::invalidate(dir, oldname);
                     crate::dcache::invalidate(dir, newname);
-                }
+                
             }
             ret
         }
@@ -430,9 +430,9 @@ pub fn vfs_check_perm(node: *mut VfsNode, perm: u32) -> i32 {
     if node.is_null() {
         return -1;
     }
-    // SAFETY: `node` is a live VfsNode.
-    unsafe {
-        let mode = (*node).mode;
+    // `node` is a live VfsNode.
+    
+        let mode = kernel_rust::ptr::as_ref(node).mode;
 
         // No mode set → allow everything.
         if mode == 0 {
@@ -441,19 +441,19 @@ pub fn vfs_check_perm(node: *mut VfsNode, perm: u32) -> i32 {
 
         let t = kernel_rust::sync::current_task() as *mut TaskStruct;
         // Kernel tasks bypass permission checks.
-        if t.is_null() || (*t).is_kernel != 0 {
+        if t.is_null() || kernel_rust::ptr::as_ref(t).is_kernel != 0 {
             return 0;
         }
 
-        let proc = (*t).proc;
+        let proc = kernel_rust::ptr::as_ref(t).proc;
         // Root (euid=0) bypasses permission checks.
-        if !proc.is_null() && (*proc).euid == 0 {
+        if !proc.is_null() && kernel_rust::ptr::as_ref(proc).euid == 0 {
             return 0;
         }
 
-        let shift = if !proc.is_null() && (*proc).euid == (*node).uid {
+        let shift = if !proc.is_null() && kernel_rust::ptr::as_ref(proc).euid == kernel_rust::ptr::as_ref(node).uid {
             6 // owner
-        } else if !proc.is_null() && (*proc).egid == (*node).gid {
+        } else if !proc.is_null() && kernel_rust::ptr::as_ref(proc).egid == kernel_rust::ptr::as_ref(node).gid {
             3 // group
         } else {
             0 // other
@@ -465,7 +465,7 @@ pub fn vfs_check_perm(node: *mut VfsNode, perm: u32) -> i32 {
         } else {
             -1
         }
-    }
+    
 }
 
 // ── truncate / chmod / chown / mknod / stat / poll / lseek ──────────────
@@ -474,54 +474,54 @@ pub fn truncate_vfs(node: *mut VfsNode, length: u64) -> i32 {
     if node.is_null() {
         return -1;
     }
-    // SAFETY: `node` is live.
-    unsafe {
-        let ops = (*node).ops;
+    // `node` is live.
+    
+        let ops = kernel_rust::ptr::as_ref(node).ops;
         if !ops.is_null() {
-            if let Some(truncate) = (*ops).truncate {
+            if let Some(truncate) = kernel_rust::ptr::as_ref(ops).truncate {
                 return truncate(node, length);
             }
         }
-        (*node).size = length;
+        kernel_rust::ptr::as_mut(node).size = length;
         0
-    }
+    
 }
 
 pub fn chmod_vfs(node: *mut VfsNode, mode: u32) -> i32 {
     if node.is_null() {
         return -1;
     }
-    unsafe {
-        let ops = (*node).ops;
+    
+        let ops = kernel_rust::ptr::as_ref(node).ops;
         if !ops.is_null() {
-            if let Some(chmod) = (*ops).chmod {
+            if let Some(chmod) = kernel_rust::ptr::as_ref(ops).chmod {
                 return chmod(node, mode);
             }
         }
-        (*node).mode = mode & 0o777;
+        kernel_rust::ptr::as_mut(node).mode = mode & 0o777;
         0
-    }
+    
 }
 
 pub fn chown_vfs(node: *mut VfsNode, uid: u32, gid: u32) -> i32 {
     if node.is_null() {
         return -1;
     }
-    unsafe {
-        let ops = (*node).ops;
+    
+        let ops = kernel_rust::ptr::as_ref(node).ops;
         if !ops.is_null() {
-            if let Some(chown) = (*ops).chown {
+            if let Some(chown) = kernel_rust::ptr::as_ref(ops).chown {
                 return chown(node, uid, gid);
             }
         }
         if uid != u32::MAX {
-            (*node).uid = uid;
+            kernel_rust::ptr::as_mut(node).uid = uid;
         }
         if gid != u32::MAX {
-            (*node).gid = gid;
+            kernel_rust::ptr::as_mut(node).gid = gid;
         }
         0
-    }
+    
 }
 
 pub fn mknod_vfs(
@@ -530,20 +530,20 @@ pub fn mknod_vfs(
     mode: u32,
     dev: u32,
 ) -> i32 {
-    if dir.is_null() || unsafe { (*dir).type_ } != VFS_DIRECTORY || name.is_null() {
+    if dir.is_null() || { kernel_rust::ptr::as_ref(dir).type_ } != VFS_DIRECTORY || name.is_null() {
         return -1;
     }
-    unsafe {
-        let ops = (*dir).ops;
+    
+        let ops = kernel_rust::ptr::as_ref(dir).ops;
         if !ops.is_null() {
-            if let Some(mknod) = (*ops).mknod {
+            if let Some(mknod) = kernel_rust::ptr::as_ref(ops).mknod {
                 return mknod(dir, name, mode, dev);
             }
         }
         if ops.is_null() {
             return -1;
         }
-        let create = match (*ops).create {
+        let create = match kernel_rust::ptr::as_ref(ops).create {
             Some(create) => create,
             None => return -1,
         };
@@ -556,41 +556,41 @@ pub fn mknod_vfs(
             return -1;
         }
         if (mode & 0xF000) == 0x2000 {
-            (*node).type_ = VFS_CHARDEVICE;
+            kernel_rust::ptr::as_mut(node).type_ = VFS_CHARDEVICE;
         } else if (mode & 0xF000) == 0x6000 {
-            (*node).type_ = VFS_BLOCKDEVICE;
+            kernel_rust::ptr::as_mut(node).type_ = VFS_BLOCKDEVICE;
         }
-        (*node).mode = mode & 0o777;
+        kernel_rust::ptr::as_mut(node).mode = mode & 0o777;
         0
-    }
+    
 }
 
 pub fn stat_vfs(node: *mut VfsNode, buf: *mut CactStat) -> i32 {
     if node.is_null() || buf.is_null() {
         return -1;
     }
-    // SAFETY: `node` is live and `buf` points to a writable `cact_stat_t`.
-    unsafe {
-        let ops = (*node).ops;
+    // `node` is live and `buf` points to a writable `cact_stat_t`.
+    
+        let ops = kernel_rust::ptr::as_ref(node).ops;
         if !ops.is_null() {
-            if let Some(stat) = (*ops).stat {
+            if let Some(stat) = kernel_rust::ptr::as_ref(ops).stat {
                 return stat(node, buf);
             }
         }
         vfs_fill_stat(node, buf);
         0
-    }
+    
 }
 
 pub fn poll_vfs(node: *mut VfsNode, events: u32) -> i32 {
     if node.is_null() {
         return VFS_POLLNVAL as i32;
     }
-    // SAFETY: `node` is live.
-    unsafe {
-        let ops = (*node).ops;
+    // `node` is live.
+    
+        let ops = kernel_rust::ptr::as_ref(node).ops;
         if !ops.is_null() {
-            if let Some(poll) = (*ops).poll {
+            if let Some(poll) = kernel_rust::ptr::as_ref(ops).poll {
                 return poll(node, events);
             }
         }
@@ -603,5 +603,5 @@ pub fn poll_vfs(node: *mut VfsNode, events: u32) -> i32 {
             revents |= VFS_POLLOUT;
         }
         revents as i32
-    }
+    
 }

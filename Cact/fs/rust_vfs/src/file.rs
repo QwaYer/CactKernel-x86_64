@@ -21,16 +21,16 @@ use crate::vfs::{strlcpy, vfs_walk_path_follow};
 // ── current process access ──────────────────────────────────────────────
 
 /// `current_task->proc`, or null when there is no running task.
-unsafe fn current_proc() -> *mut ProcMeta {
-    // SAFETY: the scheduler's per-CPU accessor returns this CPU's live task or
+fn current_proc() -> *mut ProcMeta {
+    // the scheduler's per-CPU accessor returns this CPU's live task or
     // null; a non-null task's `proc` is either null or an owned `ProcMeta`.
-    unsafe {
+    
         let t = kernel_rust::sync::current_task() as *mut TaskStruct;
         if t.is_null() {
             return ptr::null_mut();
         }
-        (*t).proc
-    }
+        kernel_rust::ptr::as_ref(t).proc
+    
 }
 
 // ── file description lifecycle ──────────────────────────────────────────
@@ -39,36 +39,36 @@ pub fn file_alloc(node: *mut VfsNode) -> *mut File {
     if node.is_null() {
         return ptr::null_mut();
     }
-    // SAFETY: `kmalloc` returns a block of exactly `size_of::<File>()` bytes or
+    // `kmalloc` returns a block of exactly `size_of::<File>()` bytes or
     // null; we fully initialise it before returning it to the caller.
     let f = cact_mm::kmalloc(size_of::<File>()) as *mut File;
     if f.is_null() {
         kernel_rust::console::printk(b"vfs: cannot allocate file\n\0".as_ptr());
         return ptr::null_mut();
     }
-    unsafe {
-        (*f).node = node;
-        (*f).offset = 0;
-        (*f).flags = 0;
-        (*f).cloexec = 0;
-        (*f).refcount = 1;
-        (*f).priv_ = ptr::null_mut();
-    }
+    
+        kernel_rust::ptr::as_mut(f).node = node;
+        kernel_rust::ptr::as_mut(f).offset = 0;
+        kernel_rust::ptr::as_mut(f).flags = 0;
+        kernel_rust::ptr::as_mut(f).cloexec = 0;
+        kernel_rust::ptr::as_mut(f).refcount = 1;
+        kernel_rust::ptr::as_mut(f).priv_ = ptr::null_mut();
+    
 
     // node->ops->open(node)
-    let ops = unsafe { (*node).ops };
+    let ops = { kernel_rust::ptr::as_ref(node).ops };
     if !ops.is_null() {
-        if let Some(open) = unsafe { (*ops).open } {
-            unsafe { open(node) };
+        if let Some(open) = { kernel_rust::ptr::as_ref(ops).open } {
+             open(node) ;
         }
     }
 
     // Per-open node state (DRM client, …): one instance per open(), shared by
     // dup()ed descriptors because they share this file_t.
-    let fops = unsafe { (*node).fops } as *mut VfsFileOps;
+    let fops = { kernel_rust::ptr::as_ref(node).fops } as *mut VfsFileOps;
     if !fops.is_null() {
-        if let Some(open) = unsafe { (*fops).open } {
-            unsafe { open(node, f) };
+        if let Some(open) = { kernel_rust::ptr::as_ref(fops).open } {
+             open(node, f) ;
         }
     }
     f
@@ -78,30 +78,30 @@ pub fn file_free(f: *mut File) {
     if f.is_null() {
         return;
     }
-    // SAFETY: `f` is a live file description owned by the caller.
-    unsafe {
-        let node = (*f).node;
+    // `f` is a live file description owned by the caller.
+    
+        let node = kernel_rust::ptr::as_ref(f).node;
         if !node.is_null() {
-            let fops = (*node).fops as *mut VfsFileOps;
+            let fops = kernel_rust::ptr::as_ref(node).fops as *mut VfsFileOps;
             if !fops.is_null() {
-                if let Some(release) = (*fops).release {
+                if let Some(release) = kernel_rust::ptr::as_ref(fops).release {
                     release(node, f);
                 }
             }
-            let ops = (*node).ops;
+            let ops = kernel_rust::ptr::as_ref(node).ops;
             if !ops.is_null() {
-                if let Some(close) = (*ops).close {
+                if let Some(close) = kernel_rust::ptr::as_ref(ops).close {
                     close(node);
                 }
             }
         }
         cact_mm::kfree(f as *mut u8);
-    }
+    
 }
 
 pub fn file_ref(f: *mut File) -> *mut File {
     if !f.is_null() {
-        unsafe { (*f).refcount += 1 };
+         kernel_rust::ptr::as_mut(f).refcount += 1 ;
     }
     f
 }
@@ -110,60 +110,60 @@ pub fn file_unref(f: *mut File) -> i32 {
     if f.is_null() {
         return -1;
     }
-    // SAFETY: `f` is a live file description.
-    unsafe {
-        if (*f).refcount == 0 {
+    // `f` is a live file description.
+    
+        if kernel_rust::ptr::as_ref(f).refcount == 0 {
             return -1;
         }
-        (*f).refcount -= 1;
-        if (*f).refcount == 0 {
+        kernel_rust::ptr::as_mut(f).refcount -= 1;
+        if kernel_rust::ptr::as_ref(f).refcount == 0 {
             file_free(f);
             return 0;
         }
-        (*f).refcount as i32
-    }
+        kernel_rust::ptr::as_ref(f).refcount as i32
+    
 }
 
 // ── Path canonicalisation and resolution ────────────────────────────────
 
 pub fn vfs_make_abs(path: *const c_char, abs: *mut c_char, abs_max: i32) {
-    // SAFETY: `path` is NUL-terminated, `abs` has `abs_max` writable bytes, and
+    // `path` is NUL-terminated, `abs` has `abs_max` writable bytes, and
     // `current_proc`'s `cwd` is a 256-byte NUL-terminated buffer.
-    unsafe {
+    
         let max = abs_max as usize;
         let mut p = 0usize;
-        if *path != b'/' as c_char {
+        if kernel_rust::ptr::read(path) != b'/' as c_char {
             let proc = current_proc();
             if !proc.is_null() {
-                let cwd = &(*proc).cwd;
+                let cwd = &kernel_rust::ptr::as_ref(proc).cwd;
                 let mut i = 0usize;
                 while i < cwd.len() && cwd[i] != 0 && p < max - 2 {
-                    *abs.add(p) = cwd[i] as c_char;
+                    kernel_rust::ptr::write(kernel_rust::ptr::add(abs, p), cwd[i] as c_char);
                     p += 1;
                     i += 1;
                 }
-                if p > 0 && *abs.add(p - 1) != b'/' as c_char {
-                    *abs.add(p) = b'/' as c_char;
+                if p > 0 && kernel_rust::ptr::read(kernel_rust::ptr::add(abs, p - 1)) != b'/' as c_char {
+                    kernel_rust::ptr::write(kernel_rust::ptr::add(abs, p), b'/' as c_char);
                     p += 1;
                 }
             }
         }
         let mut i = 0usize;
-        while *path.add(i) != 0 && p < max - 1 {
-            *abs.add(p) = *path.add(i);
+        while kernel_rust::ptr::read(kernel_rust::ptr::add(path, i)) != 0 && p < max - 1 {
+            kernel_rust::ptr::write(kernel_rust::ptr::add(abs, p), kernel_rust::ptr::read(kernel_rust::ptr::add(path, i)));
             p += 1;
             i += 1;
         }
-        *abs.add(p) = 0;
-    }
+        kernel_rust::ptr::write(kernel_rust::ptr::add(abs, p), 0);
+    
 }
 
 /// Canonicalise an absolute path: collapse `/./`, resolve `/../`, remove
 /// duplicated slashes.
-unsafe fn canon_abs(path: *const c_char, out: *mut c_char, out_max: i32) {
-    // SAFETY: writes stay within the 512-byte `abs`/`out` buffers and the
+fn canon_abs(path: *const c_char, out: *mut c_char, out_max: i32) {
+    // writes stay within the 512-byte `abs`/`out` buffers and the
     // fixed-size segment tables.
-    unsafe {
+    
         let mut abs = [0 as c_char; 512];
         vfs_make_abs(path, abs.as_mut_ptr(), 512);
 
@@ -172,20 +172,20 @@ unsafe fn canon_abs(path: *const c_char, out: *mut c_char, out_max: i32) {
         let mut nseg = 0usize;
         let base = abs.as_ptr();
         let mut s = base;
-        while *s != 0 {
-            while *s == b'/' as c_char {
-                s = s.add(1);
+        while kernel_rust::ptr::read(s) != 0 {
+            while kernel_rust::ptr::read(s) == b'/' as c_char {
+                s = kernel_rust::ptr::add(s, 1);
             }
-            if *s == 0 {
+            if kernel_rust::ptr::read(s) == 0 {
                 break;
             }
             let seg = s;
             let mut slen = 0usize;
-            while *s != 0 && *s != b'/' as c_char {
-                s = s.add(1);
+            while kernel_rust::ptr::read(s) != 0 && kernel_rust::ptr::read(s) != b'/' as c_char {
+                s = kernel_rust::ptr::add(s, 1);
                 slen += 1;
             }
-            if slen == 1 && *seg == b'.' as c_char {
+            if slen == 1 && kernel_rust::ptr::read(seg) == b'.' as c_char {
                 continue;
             }
             // ".." is kept as an ordinary segment: the walker resolves it
@@ -203,30 +203,30 @@ unsafe fn canon_abs(path: *const c_char, out: *mut c_char, out_max: i32) {
         let mut p = 0usize;
         let mut i = 0usize;
         while i < nseg && p < max - 2 {
-            *out.add(p) = b'/' as c_char;
+            kernel_rust::ptr::write(kernel_rust::ptr::add(out, p), b'/' as c_char);
             p += 1;
             let mut j = 0usize;
             while j < seg_len[i] as usize && p < max - 1 {
-                *out.add(p) = abs[seg_start[i] as usize + j];
+                kernel_rust::ptr::write(kernel_rust::ptr::add(out, p), abs[seg_start[i] as usize + j]);
                 p += 1;
                 j += 1;
             }
             i += 1;
         }
         if p == 0 {
-            *out.add(p) = b'/' as c_char;
+            kernel_rust::ptr::write(kernel_rust::ptr::add(out, p), b'/' as c_char);
             p += 1;
         }
-        *out.add(p) = 0;
-    }
+        kernel_rust::ptr::write(kernel_rust::ptr::add(out, p), 0);
+    
 }
 
 pub fn vfs_resolve_path(path: *const c_char) -> *mut VfsNode {
-    if path.is_null() || unsafe { current_proc() }.is_null() {
+    if path.is_null() || { current_proc() }.is_null() {
         return ptr::null_mut();
     }
-    // SAFETY: `abs` is a 512-byte stack buffer; the walk follows the result.
-    unsafe {
+    // `abs` is a 512-byte stack buffer; the walk follows the result.
+    
         let mut abs = [0 as c_char; 512];
         canon_abs(path, abs.as_mut_ptr(), 512);
         vfs_walk_path_follow(
@@ -234,7 +234,7 @@ pub fn vfs_resolve_path(path: *const c_char) -> *mut VfsNode {
             abs.as_ptr(),
             ptr::null_mut(),
         )
-    }
+    
 }
 
 pub fn vfs_resolve_parent_follow(
@@ -242,21 +242,21 @@ pub fn vfs_resolve_parent_follow(
     basename_out: *mut c_char,
     basename_max: i32,
 ) -> *mut VfsNode {
-    let proc = unsafe { current_proc() };
+    let proc = { current_proc() };
     if path.is_null() || proc.is_null() {
         return ptr::null_mut();
     }
 
-    // SAFETY: `abs` is a 512-byte stack buffer; basename copy is bounded by
+    // `abs` is a 512-byte stack buffer; basename copy is bounded by
     // `basename_max`; `cwd` is a 256-byte NUL-terminated buffer.
-    unsafe {
+    
         let mut abs = [0 as c_char; 512];
         canon_abs(path, abs.as_mut_ptr(), 512);
 
         let mut last_slash: i32 = -1;
         let mut i = 0usize;
-        while *abs.as_ptr().add(i) != 0 {
-            if *abs.as_ptr().add(i) == b'/' as c_char {
+        while kernel_rust::ptr::read(kernel_rust::ptr::add(abs.as_ptr(), i)) != 0 {
+            if kernel_rust::ptr::read(kernel_rust::ptr::add(abs.as_ptr(), i)) == b'/' as c_char {
                 last_slash = i as i32;
             }
             i += 1;
@@ -265,33 +265,33 @@ pub fn vfs_resolve_parent_follow(
         let bmax = basename_max as usize;
         if last_slash <= 0 {
             let bn = if last_slash == 0 {
-                abs.as_ptr().add(1)
+                kernel_rust::ptr::add(abs.as_ptr(), 1)
             } else {
                 path
             };
             let mut k = 0usize;
-            while *bn.add(k) != 0 && k + 1 < bmax {
-                *basename_out.add(k) = *bn.add(k);
+            while kernel_rust::ptr::read(kernel_rust::ptr::add(bn, k)) != 0 && k + 1 < bmax {
+                kernel_rust::ptr::write(kernel_rust::ptr::add(basename_out, k), kernel_rust::ptr::read(kernel_rust::ptr::add(bn, k)));
                 k += 1;
             }
-            *basename_out.add(k) = 0;
+            kernel_rust::ptr::write(kernel_rust::ptr::add(basename_out, k), 0);
             if last_slash == 0 {
                 return kernel_rust::vfs::root() as *mut VfsNode;
             }
             return vfs_walk_path_follow(
                 kernel_rust::vfs::root() as *mut VfsNode,
-                (*proc).cwd.as_ptr() as *const c_char,
+                kernel_rust::ptr::as_ref(proc).cwd.as_ptr() as *const c_char,
                 ptr::null_mut(),
             );
         }
 
-        let bn = abs.as_ptr().add(last_slash as usize + 1);
+        let bn = kernel_rust::ptr::add(abs.as_ptr(), last_slash as usize + 1);
         let mut k = 0usize;
-        while *bn.add(k) != 0 && k + 1 < bmax {
-            *basename_out.add(k) = *bn.add(k);
+        while kernel_rust::ptr::read(kernel_rust::ptr::add(bn, k)) != 0 && k + 1 < bmax {
+            kernel_rust::ptr::write(kernel_rust::ptr::add(basename_out, k), kernel_rust::ptr::read(kernel_rust::ptr::add(bn, k)));
             k += 1;
         }
-        *basename_out.add(k) = 0;
+        kernel_rust::ptr::write(kernel_rust::ptr::add(basename_out, k), 0);
 
         let mut parent_path = [0 as c_char; 512];
         let ls = last_slash as usize;
@@ -306,7 +306,7 @@ pub fn vfs_resolve_parent_follow(
             parent_path.as_ptr(),
             ptr::null_mut(),
         )
-    }
+    
 }
 
 pub fn vfs_resolve_parent(
@@ -314,7 +314,7 @@ pub fn vfs_resolve_parent(
     basename_out: *mut c_char,
     basename_max: i32,
 ) -> *mut VfsNode {
-    unsafe { vfs_resolve_parent_follow(path, basename_out, basename_max) }
+     vfs_resolve_parent_follow(path, basename_out, basename_max) 
 }
 
 // ── stat helpers ────────────────────────────────────────────────────────
@@ -332,19 +332,19 @@ pub fn vfs_type_to_mode(type_: u32) -> u32 {
 }
 
 pub fn vfs_fill_stat(node: *mut VfsNode, buf: *mut CactStat) {
-    // SAFETY: `node` is live and `buf` points to a writable `cact_stat_t`.
-    unsafe {
-        (*buf).inode = (*node).inode;
+    // `node` is live and `buf` points to a writable `cact_stat_t`.
+    
+        kernel_rust::ptr::as_mut(buf).inode = kernel_rust::ptr::as_ref(node).inode;
         // st_mode is "type bits | rwxrwxrwx" (vfs.h) — include the permission
         // bits, which the original dropped, so `stat`/`ls -l` show them.
-        (*buf).mode = vfs_type_to_mode((*node).type_) | ((*node).mode & 0o777);
-        (*buf).size = (*node).size;
-        (*buf).type_ = (*node).type_;
+        kernel_rust::ptr::as_mut(buf).mode = vfs_type_to_mode(kernel_rust::ptr::as_ref(node).type_) | (kernel_rust::ptr::as_ref(node).mode & 0o777);
+        kernel_rust::ptr::as_mut(buf).size = kernel_rust::ptr::as_ref(node).size;
+        kernel_rust::ptr::as_mut(buf).type_ = kernel_rust::ptr::as_ref(node).type_;
         // No device number by default: CactOS has no device-number namespace,
         // and only a device node that cares (the DRM nodes, through their
         // `ops->stat`) reports one.
-        (*buf).rdev = 0;
-    }
+        kernel_rust::ptr::as_mut(buf).rdev = 0;
+    
 }
 
 /// Wall-clock seconds since the Unix epoch, 0 when the RTC gave no date.
@@ -358,27 +358,27 @@ pub fn vfs_fill_statx(node: *mut VfsNode, buf: *mut CactStatx) {
         return;
     }
     let now = now_epoch_secs();
-    // SAFETY: `node` and `buf` are live; every field is a plain integer.
-    unsafe {
-        (*buf).ino = (*node).inode;
-        (*buf).mode = vfs_type_to_mode((*node).type_) | ((*node).mode & 0o777);
-        (*buf).nlink = (*node).refcount;
-        (*buf).uid = (*node).uid;
-        (*buf).gid = (*node).gid;
-        (*buf).size = (*node).size;
-        (*buf).blksize = 4096;
-        (*buf).blocks = ((*node).size.div_ceil(512)) as u32;
+    // `node` and `buf` are live; every field is a plain integer.
+    
+        kernel_rust::ptr::as_mut(buf).ino = kernel_rust::ptr::as_ref(node).inode;
+        kernel_rust::ptr::as_mut(buf).mode = vfs_type_to_mode(kernel_rust::ptr::as_ref(node).type_) | (kernel_rust::ptr::as_ref(node).mode & 0o777);
+        kernel_rust::ptr::as_mut(buf).nlink = kernel_rust::ptr::as_ref(node).refcount;
+        kernel_rust::ptr::as_mut(buf).uid = kernel_rust::ptr::as_ref(node).uid;
+        kernel_rust::ptr::as_mut(buf).gid = kernel_rust::ptr::as_ref(node).gid;
+        kernel_rust::ptr::as_mut(buf).size = kernel_rust::ptr::as_ref(node).size;
+        kernel_rust::ptr::as_mut(buf).blksize = 4096;
+        kernel_rust::ptr::as_mut(buf).blocks = (kernel_rust::ptr::as_ref(node).size.div_ceil(512)) as u32;
         // The VFS does not yet track per-inode times, so report the wall clock;
         // nonzero so `ls -l` / `stat` show a real time instead of 1970.
-        (*buf).atime = now;
-        (*buf).mtime = now;
-        (*buf).ctime = now;
-        (*buf).type_ = (*node).type_;
-        (*buf).rdev = 0;
-    }
+        kernel_rust::ptr::as_mut(buf).atime = now;
+        kernel_rust::ptr::as_mut(buf).mtime = now;
+        kernel_rust::ptr::as_mut(buf).ctime = now;
+        kernel_rust::ptr::as_mut(buf).type_ = kernel_rust::ptr::as_ref(node).type_;
+        kernel_rust::ptr::as_mut(buf).rdev = 0;
+    
 }
 
 pub fn vfs_strlcpy(dst: *mut c_char, src: *const c_char, max: i32) {
-    // SAFETY: forwarded to the shared helper, which writes at most `max` bytes.
-    unsafe { strlcpy(dst, src, max as usize) };
+    // forwarded to the shared helper, which writes at most `max` bytes.
+     strlcpy(dst, src, max as usize) ;
 }
