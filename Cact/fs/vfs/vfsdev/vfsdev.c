@@ -68,11 +68,11 @@ static int blk_byte_rw(blkdev_t *bd, uint64_t off, uint32_t size,
 
     uint8_t sec[512];
     uint32_t done = 0;
-    uint32_t first = (uint32_t)(off / 512);
+    uint64_t first = off / 512;
     uint32_t soff  = (uint32_t)(off % 512);
 
     for (uint32_t i = 0; done < size; i++) {
-        uint32_t lba = first + i;
+        uint64_t lba = first + i;
         uint32_t want  = size - done;
         uint32_t avail = 512 - soff;
         uint32_t chunk = (want < avail) ? want : avail;

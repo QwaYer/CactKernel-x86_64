@@ -243,8 +243,8 @@ void      slab_init              (void);
 void      page_fault_init        (void);
 
 // Generic block device layer
-extern void blkdev_read_sector (uint32_t lba, uint8_t* buf);
-extern void blkdev_write_sector(uint32_t lba, uint8_t* buf);
+extern void blkdev_read_sector (uint64_t lba, uint8_t* buf);
+extern void blkdev_write_sector(uint64_t lba, uint8_t* buf);
 
 // Hardware setup entry
 void kernel_setup_hardware(multiboot_info_t *mbi, mb2_mmap_table_t *mmap);

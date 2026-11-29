@@ -155,12 +155,13 @@ int swap_enable_device(blkdev_t *part)
     if (!part || part->max_lba <= SWAP_DATA_START_LBA)
         return -1;
 
-    uint32_t sectors = part->max_lba - SWAP_DATA_START_LBA;
-    uint32_t slots   = sectors / (PAGE_SIZE / 512);
-    if (slots == 0)
+    uint64_t sectors = part->max_lba - SWAP_DATA_START_LBA;
+    uint64_t slots64 = sectors / (PAGE_SIZE / 512);
+    if (slots64 == 0)
         return -1;
-    if (slots > SWAP_MAX_SLOTS)
-        slots = SWAP_MAX_SLOTS;
+    if (slots64 > SWAP_MAX_SLOTS)
+        slots64 = SWAP_MAX_SLOTS;
+    uint32_t slots = (uint32_t)slots64;
 
     swap_backing_dev = part;
     int rc = swap_enable(slots);

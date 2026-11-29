@@ -33,13 +33,13 @@ void pc_init(void);
 pc_stats_t pc_get_stats(void);
 
 // Get a page from cache; on miss, read from disk
-uint8_t *pc_get_page(uint32_t dev, uint32_t block_no, uint32_t block_size);
+uint8_t *pc_get_page(uint32_t dev, uint64_t block_no, uint32_t block_size);
 
 // Mark page dirty (triggers immediate writeback — aggressive)
-void pc_mark_dirty(uint32_t dev, uint32_t block_no);
+void pc_mark_dirty(uint32_t dev, uint64_t block_no);
 
 // Release one pin reference on a page
-void pc_put_page(uint32_t dev, uint32_t block_no);
+void pc_put_page(uint32_t dev, uint64_t block_no);
 
 // Write back all dirty pages for a device
 void pc_flush_dev(uint32_t dev);

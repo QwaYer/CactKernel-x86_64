@@ -93,22 +93,22 @@ static int zram_page_write_locked(zram_dev_t *zd, uint32_t pi, const uint8_t *bu
 
 /* ── whole-page blkdev callbacks ───────────────────────────────────────── */
 
-static int zram_read_page(blkdev_t *dev, uint32_t pi, uint8_t *buf) {
+static int zram_read_page(blkdev_t *dev, uint64_t pi, uint8_t *buf) {
     zram_dev_t *zd = zram_from_dev(dev);
     if (!zd || pi >= zd->cap_pages)
         return -1;
     irq_spinlock_acquire(&zd->lock);
-    zram_page_read_locked(zd, pi, buf);
+    zram_page_read_locked(zd, (uint32_t)pi, buf);
     irq_spinlock_release(&zd->lock);
     return 0;
 }
 
-static int zram_write_page(blkdev_t *dev, uint32_t pi, uint8_t *buf) {
+static int zram_write_page(blkdev_t *dev, uint64_t pi, uint8_t *buf) {
     zram_dev_t *zd = zram_from_dev(dev);
     if (!zd || pi >= zd->cap_pages)
         return -1;
     irq_spinlock_acquire(&zd->lock);
-    int rc = zram_page_write_locked(zd, pi, buf);
+    int rc = zram_page_write_locked(zd, (uint32_t)pi, buf);
     irq_spinlock_release(&zd->lock);
     if (rc != 0)
         pr_err("zram: %s: page %u store failed\n", zd->name, (unsigned)pi);
@@ -117,12 +117,12 @@ static int zram_write_page(blkdev_t *dev, uint32_t pi, uint8_t *buf) {
 
 /* ── sector path: boot partition probe / any sector-level user ──────────── */
 
-static void zram_sector(int idx, uint32_t lba, uint8_t *buf, int write) {
+static void zram_sector(int idx, uint64_t lba, uint8_t *buf, int write) {
     zram_dev_t *zd = &g_zram[idx];
     if (!zd->used)
         return;
-    uint32_t pi  = lba / ZRAM_SPP;
-    uint32_t off = (lba % ZRAM_SPP) * 512;
+    uint32_t pi  = (uint32_t)(lba / ZRAM_SPP);
+    uint32_t off = (uint32_t)((lba % ZRAM_SPP) * 512);
     if (pi >= zd->cap_pages) {
         if (!write)
             memset(buf, 0, 512);
@@ -140,18 +140,18 @@ static void zram_sector(int idx, uint32_t lba, uint8_t *buf, int write) {
 }
 
 #define ZRAM_SECTOR_THUNKS(i) \
-    static void zram##i##_read_sector(uint32_t lba, uint8_t *buf)  { zram_sector(i, lba, buf, 0); } \
-    static void zram##i##_write_sector(uint32_t lba, uint8_t *buf) { zram_sector(i, lba, buf, 1); }
+    static void zram##i##_read_sector(uint64_t lba, uint8_t *buf)  { zram_sector(i, lba, buf, 0); } \
+    static void zram##i##_write_sector(uint64_t lba, uint8_t *buf) { zram_sector(i, lba, buf, 1); }
 
 ZRAM_SECTOR_THUNKS(0)
 ZRAM_SECTOR_THUNKS(1)
 ZRAM_SECTOR_THUNKS(2)
 ZRAM_SECTOR_THUNKS(3)
 
-static void (*const zram_read_sector_fn[ZRAM_MAX_DEVICES])(uint32_t, uint8_t *) = {
+static void (*const zram_read_sector_fn[ZRAM_MAX_DEVICES])(uint64_t, uint8_t *) = {
     zram0_read_sector, zram1_read_sector, zram2_read_sector, zram3_read_sector,
 };
-static void (*const zram_write_sector_fn[ZRAM_MAX_DEVICES])(uint32_t, uint8_t *) = {
+static void (*const zram_write_sector_fn[ZRAM_MAX_DEVICES])(uint64_t, uint8_t *) = {
     zram0_write_sector, zram1_write_sector, zram2_write_sector, zram3_write_sector,
 };
 

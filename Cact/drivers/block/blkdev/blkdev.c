@@ -69,9 +69,9 @@ static int blkdev_is_disk(const blkdev_t *d) {
     return d && d->parent == 0;
 }
 
-int register_blkdev(const char *name, uint32_t max_lba,
-                    void (*read_sector)(uint32_t lba, uint8_t *buf),
-                    void (*write_sector)(uint32_t lba, uint8_t *buf)) {
+int register_blkdev(const char *name, uint64_t max_lba,
+                    void (*read_sector)(uint64_t lba, uint8_t *buf),
+                    void (*write_sector)(uint64_t lba, uint8_t *buf)) {
     if (!name || !name[0] || !read_sector || !write_sector)
         return -1;
     if (blkdev_find(name))
@@ -105,8 +105,8 @@ int register_blkdev(const char *name, uint32_t max_lba,
     if (!boot_dev)
         boot_dev = d;
 
-    pr_info("blkdev: registered %s max_lba=0x%x%s\n", d->name,
-            (unsigned)max_lba, boot_dev == d ? " *boot*" : "");
+    pr_info("blkdev: registered %s max_lba=0x%llx%s\n", d->name,
+            (unsigned long long)max_lba, boot_dev == d ? " *boot*" : "");
 
     // Let the partition layer look at the new disk immediately (hotplug and
     // late-loaded storage kmods both end up here).
@@ -189,16 +189,16 @@ blkdev_t *blkdev_by_id(uint32_t id) {
 }
 
 // Returns true if lba is out of range; prints diagnostic
-static int blkdev_lba_oob(const char *op, uint32_t lba, uint32_t max_lba) {
+static int blkdev_lba_oob(const char *op, uint64_t lba, uint64_t max_lba) {
     if (lba < max_lba) return 0;
-    pr_warn("blkdev: %s out of range: lba=0x%x >= max_lba=0x%x\n",
-            op, (unsigned)(lba), (unsigned)(max_lba));
+    pr_warn("blkdev: %s out of range: lba=0x%llx >= max_lba=0x%llx\n",
+            op, (unsigned long long)lba, (unsigned long long)max_lba);
     return 1;
 }
 
 // Per-device sector I/O. Partition devices map their own LBA space into the
 // parent disk at start_lba; the controller callbacks live on the disk.
-int blkdev_read(blkdev_t *dev, uint32_t lba, uint8_t *buf) {
+int blkdev_read(blkdev_t *dev, uint64_t lba, uint8_t *buf) {
     if (!dev || !buf)
         return -1;
     if (blkdev_lba_oob("read", lba, dev->max_lba))
@@ -211,13 +211,10 @@ int blkdev_read(blkdev_t *dev, uint32_t lba, uint8_t *buf) {
     }
     if (!dev->parent)
         return -1;
-    uint64_t plba = (uint64_t)dev->start_lba + lba;
-    if (plba > 0xFFFFFFFFull)
-        return -1;
-    return blkdev_read(dev->parent, (uint32_t)plba, buf);
+    return blkdev_read(dev->parent, dev->start_lba + lba, buf);
 }
 
-int blkdev_write(blkdev_t *dev, uint32_t lba, uint8_t *buf) {
+int blkdev_write(blkdev_t *dev, uint64_t lba, uint8_t *buf) {
     if (!dev || !buf)
         return -1;
     if (blkdev_lba_oob("write", lba, dev->max_lba))
@@ -230,10 +227,7 @@ int blkdev_write(blkdev_t *dev, uint32_t lba, uint8_t *buf) {
     }
     if (!dev->parent)
         return -1;
-    uint64_t plba = (uint64_t)dev->start_lba + lba;
-    if (plba > 0xFFFFFFFFull)
-        return -1;
-    return blkdev_write(dev->parent, (uint32_t)plba, buf);
+    return blkdev_write(dev->parent, dev->start_lba + lba, buf);
 }
 
 // ── Whole-page I/O (RAM-backed devices) ───────────────────────────────────
@@ -244,15 +238,15 @@ _Static_assert(BLKDEV_SECTORS_PER_PAGE * 512 == PAGE_SIZE,
                "BLKDEV_SECTORS_PER_PAGE must match PAGE_SIZE");
 
 void blkdev_set_page_ops(blkdev_t *dev,
-                         int (*read_page) (blkdev_t *dev, uint32_t page_index, uint8_t *buf),
-                         int (*write_page)(blkdev_t *dev, uint32_t page_index, uint8_t *buf)) {
+                         int (*read_page) (blkdev_t *dev, uint64_t page_index, uint8_t *buf),
+                         int (*write_page)(blkdev_t *dev, uint64_t page_index, uint8_t *buf)) {
     if (!dev || !blkdev_is_disk(dev))
         return;
     dev->read_page  = read_page;
     dev->write_page = write_page;
 }
 
-int blkdev_read_page(blkdev_t *dev, uint32_t page_index, uint8_t *buf) {
+int blkdev_read_page(blkdev_t *dev, uint64_t page_index, uint8_t *buf) {
     if (!dev || !buf)
         return -1;
     if (dev->read_page) {
@@ -262,11 +256,11 @@ int blkdev_read_page(blkdev_t *dev, uint32_t page_index, uint8_t *buf) {
     }
 
     // No page callback: assemble the page from its sectors.
-    uint64_t base = (uint64_t)page_index * BLKDEV_SECTORS_PER_PAGE;
+    uint64_t base = page_index * BLKDEV_SECTORS_PER_PAGE;
     if (base + BLKDEV_SECTORS_PER_PAGE > dev->max_lba)
         return -1;
     for (uint32_t s = 0; s < BLKDEV_SECTORS_PER_PAGE; s++) {
-        if (blkdev_read(dev, (uint32_t)base + s, buf + s * 512) != 0) {
+        if (blkdev_read(dev, base + s, buf + s * 512) != 0) {
             memset(buf + s * 512, 0, 512);
             return -1;
         }
@@ -274,7 +268,7 @@ int blkdev_read_page(blkdev_t *dev, uint32_t page_index, uint8_t *buf) {
     return 0;
 }
 
-int blkdev_write_page(blkdev_t *dev, uint32_t page_index, uint8_t *buf) {
+int blkdev_write_page(blkdev_t *dev, uint64_t page_index, uint8_t *buf) {
     if (!dev || !buf)
         return -1;
     if (dev->write_page) {
@@ -283,18 +277,18 @@ int blkdev_write_page(blkdev_t *dev, uint32_t page_index, uint8_t *buf) {
         return dev->write_page(dev, page_index, buf);
     }
 
-    uint64_t base = (uint64_t)page_index * BLKDEV_SECTORS_PER_PAGE;
+    uint64_t base = page_index * BLKDEV_SECTORS_PER_PAGE;
     if (base + BLKDEV_SECTORS_PER_PAGE > dev->max_lba)
         return -1;
     for (uint32_t s = 0; s < BLKDEV_SECTORS_PER_PAGE; s++)
-        if (blkdev_write(dev, (uint32_t)base + s, buf + s * 512) != 0)
+        if (blkdev_write(dev, base + s, buf + s * 512) != 0)
             return -1;
     return 0;
 }
 
 // Compatibility helpers: read/write a sector on the boot device
 // (zeroes buffer / no-op if no device).
-void blkdev_read_sector(uint32_t lba, uint8_t *buf) {
+void blkdev_read_sector(uint64_t lba, uint8_t *buf) {
     blkdev_t *dev = boot_dev;
     if (!dev) {
         pr_err("blkdev: no boot device for read\n");
@@ -307,7 +301,7 @@ void blkdev_read_sector(uint32_t lba, uint8_t *buf) {
     }
 }
 
-void blkdev_write_sector(uint32_t lba, uint8_t *buf) {
+void blkdev_write_sector(uint64_t lba, uint8_t *buf) {
     blkdev_t *dev = boot_dev;
     if (!dev) {
         pr_err("blkdev: no boot device for write\n");
@@ -343,7 +337,7 @@ void blkdev_partition_name(const blkdev_t *disk, uint32_t part_no,
 }
 
 blkdev_t *blkdev_add_partition(blkdev_t *disk, uint32_t part_no,
-                               uint32_t start_lba, uint32_t len_lba,
+                               uint64_t start_lba, uint64_t len_lba,
                                uint8_t ptype, uint8_t table) {
     if (!disk || !blkdev_is_disk(disk) || part_no == 0 || len_lba == 0)
         return 0;
@@ -353,9 +347,10 @@ blkdev_t *blkdev_add_partition(blkdev_t *disk, uint32_t part_no,
     // Ensure the partition actually lies inside the disk.
     if (start_lba >= disk->max_lba || len_lba > disk->max_lba - start_lba) {
         pr_warn("blkdev: partition %u on %s out of disk range "
-                "(start=0x%x len=0x%x, max=0x%x), skipped\n",
-                (unsigned)part_no, disk->name, (unsigned)start_lba,
-                (unsigned)len_lba, (unsigned)disk->max_lba);
+                "(start=0x%llx len=0x%llx, max=0x%llx), skipped\n",
+                (unsigned)part_no, disk->name,
+                (unsigned long long)start_lba, (unsigned long long)len_lba,
+                (unsigned long long)disk->max_lba);
         return 0;
     }
 
@@ -389,8 +384,9 @@ blkdev_t *blkdev_add_partition(blkdev_t *disk, uint32_t part_no,
                  disk->ident, (unsigned)part_no);
     dev_used[idx] = 1;
 
-    pr_info("blkdev: partition %s: start=0x%x len=0x%x on %s\n",
-            name, (unsigned)(start_lba), (unsigned)(len_lba), disk->name);
+    pr_info("blkdev: partition %s: start=0x%llx len=0x%llx on %s\n",
+            name, (unsigned long long)start_lba, (unsigned long long)len_lba,
+            disk->name);
     return d;
 }
 

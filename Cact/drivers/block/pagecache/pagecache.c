@@ -16,7 +16,7 @@ extern void* memory_copy(void* dest, const void* src, int len);
 struct page {
     uint32_t  dev;           // blkdev device id
     uint8_t   flags;         // PC_FLAG_*
-    uint32_t  block_no;      // logical block number
+    uint64_t  block_no;      // logical block number
     uint32_t  block_size;    // 512..PC_MAX_BLOCK_SIZE
 
     int       pin_count;     // >0 → must not be evicted
@@ -41,9 +41,10 @@ static struct page  *lru_tail;
 static irq_spinlock_t pc_lock;
 
 // Jenkins-style 32-bit hash for (dev, block_no)
-static inline uint32_t _hash(uint32_t dev, uint32_t block_no) {
+static inline uint32_t _hash(uint32_t dev, uint64_t block_no) {
     uint32_t h = dev;
-    h ^= block_no;
+    h ^= (uint32_t)block_no;
+    h ^= (uint32_t)(block_no >> 32);
     h ^= h >> 16;
     h *= 0x45d9f3bU;
     h ^= h >> 16;
@@ -68,7 +69,7 @@ static void _hash_insert(struct page *p) {
 }
 
 // Look up a page by (dev, block_no); returns NULL if not cached
-static struct page *_hash_find(uint32_t dev, uint32_t block_no) {
+static struct page *_hash_find(uint32_t dev, uint64_t block_no) {
     uint32_t bucket = _hash(dev, block_no);
     struct page *p  = hash_table[bucket];
     while (p) {
@@ -114,7 +115,7 @@ static void _writeback(struct page *p) {
         return;
     }
     uint32_t spb = p->block_size / 512;        // sectors per block
-    uint32_t lba = p->block_no * spb;
+    uint64_t lba = p->block_no * spb;
     for (uint32_t i = 0; i < spb; i++)
         blkdev_write(bd, lba + i, p->data + i * 512);
     p->flags &= (uint8_t)~PC_FLAG_DIRTY;
@@ -187,7 +188,7 @@ pc_stats_t pc_get_stats(void) {
 }
 
 // Get a page from cache; on miss, read from disk into a new or evicted slot
-uint8_t *pc_get_page(uint32_t dev, uint32_t block_no, uint32_t block_size) {
+uint8_t *pc_get_page(uint32_t dev, uint64_t block_no, uint32_t block_size) {
     irq_spinlock_acquire(&pc_lock);
     struct page *p = _hash_find(dev, block_no);
     if (p) {
@@ -210,18 +211,14 @@ uint8_t *pc_get_page(uint32_t dev, uint32_t block_no, uint32_t block_size) {
 
     uint32_t spb = block_size / 512;
 
-    // Check LBA overflow and device bounds against the real target device
-    // (which may be a partition; its own max_lba is partition-relative).
+    // Device bounds against the real target device (which may be a partition;
+    // its own max_lba is partition-relative).  The LBA math is 64-bit, so no
+    // wrap check is needed short of the 64-bit ceiling.
     blkdev_t *bd = blkdev_by_id(dev);
     if (!bd)
         bd = blkdev_get_boot();
     if (bd) {
-        if (block_no > (UINT32_MAX / spb)) {
-            pr_err("pagecache: pc_get_page: LBA computation overflow\n");
-            return 0;
-        }
-        uint32_t lba = block_no * spb;
-        // Compare overflow-safely: `lba + spb` can wrap near UINT32_MAX.
+        uint64_t lba = block_no * spb;
         if (lba > bd->max_lba || spb > bd->max_lba - lba) {
             pr_warn("pagecache: pc_get_page: LBA out of device range\n");
             return 0;
@@ -255,7 +252,7 @@ uint8_t *pc_get_page(uint32_t dev, uint32_t block_no, uint32_t block_size) {
         }
     }
 
-    uint32_t lba = block_no * spb;
+    uint64_t lba = block_no * spb;
     memory_set(p->data, 0, block_size);
     for (uint32_t i = 0; i < spb; i++)
         blkdev_read(bd ? bd : blkdev_get_boot(), lba + i, p->data + i * 512);
@@ -281,7 +278,7 @@ uint8_t *pc_get_page(uint32_t dev, uint32_t block_no, uint32_t block_size) {
 
 // Mark page dirty and immediately write back.
 // Pins the page temporarily to prevent TOCTOU eviction between lookup and writeback.
-void pc_mark_dirty(uint32_t dev, uint32_t block_no) {
+void pc_mark_dirty(uint32_t dev, uint64_t block_no) {
     irq_spinlock_acquire(&pc_lock);
     struct page *p = _hash_find(dev, block_no);
     if (!p) { irq_spinlock_release(&pc_lock); return; }
@@ -291,14 +288,14 @@ void pc_mark_dirty(uint32_t dev, uint32_t block_no) {
 }
 
 // Decrement pin count so page becomes eligible for eviction
-void pc_put_page(uint32_t dev, uint32_t block_no) {
+void pc_put_page(uint32_t dev, uint64_t block_no) {
     irq_spinlock_acquire(&pc_lock);
     struct page *p = _hash_find(dev, block_no);
     if (!p) { irq_spinlock_release(&pc_lock); return; }
     if (p->pin_count == 0) {
         irq_spinlock_release(&pc_lock);
-        pr_err("pagecache: pc_put_page: pin_count underflow (dev=%d, block=%d)\n",
-               (int)dev, (int)block_no);
+        pr_err("pagecache: pc_put_page: pin_count underflow (dev=%d, block=%llu)\n",
+               (int)dev, (unsigned long long)block_no);
         return;
     }
     p->pin_count--;

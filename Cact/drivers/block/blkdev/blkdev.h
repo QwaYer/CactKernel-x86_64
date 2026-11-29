@@ -17,11 +17,10 @@
 #define BLKDEV_PARTS_PER_DISK 16
 #define BLKDEV_SLOTS          (BLKDEV_MAX_DISKS * (1 + BLKDEV_PARTS_PER_DISK))
 
-// Highest addressable LBA.  The block layer, page cache and fs modules all
-// carry 32-bit LBAs, so a device or partition beyond this is not addressable:
-// storage drivers must clamp their capacity here (and say so), and the
-// partition layer refuses to expose what lies past it.
-#define BLKDEV_MAX_LBA        0xFFFFFFFFu
+// Highest addressable LBA.  The block layer, page cache and fs modules carry
+// 64-bit LBAs, so a device or partition is limited only by what its driver
+// reports; this is the representable maximum, kept as a sanity sentinel.
+#define BLKDEV_MAX_LBA        0xFFFFFFFFFFFFFFFFull
 
 // Partition-table formats recognised by the partition layer.
 #define PART_TABLE_NONE 0
@@ -50,19 +49,18 @@ typedef struct blkdev blkdev_t;
 struct blkdev {
     char     name[BLKDEV_NAME_MAX];
     uint32_t id;               // stable slot index / device id
-    uint32_t max_lba;          // capacity of THIS device in 512-byte sectors
-                               // (<= BLKDEV_MAX_LBA; see the note there)
+    uint64_t max_lba;          // capacity of THIS device in 512-byte sectors
 
     blkdev_t *parent;          // NULL for a physical disk
-    uint32_t start_lba;        // partition start in parent sectors (0 = disk)
+    uint64_t start_lba;        // partition start in parent sectors (0 = disk)
     uint32_t part_no;          // 1-based partition number (0 = whole disk)
     uint8_t  table;            // PART_TABLE_* for the source label (partitions)
     uint8_t  ptype;            // MBR partition type byte (0 otherwise)
     int      devfs_registered; // vfsdev block node present for this device
 
     // Whole-disk I/O callbacks (set by register_blkdev only).
-    void (*read_sector) (uint32_t lba, uint8_t *buf);
-    void (*write_sector)(uint32_t lba, uint8_t *buf);
+    void (*read_sector) (uint64_t lba, uint8_t *buf);
+    void (*write_sector)(uint64_t lba, uint8_t *buf);
 
     // Stable identity string supplied by the driver ("ata-<model>",
     // "nvme-<model>_<serial>"); serves the /dev/disk/by-id links.  Empty when
@@ -76,8 +74,8 @@ struct blkdev {
     // compress/decompress per page rather than one per 512-byte sector.  Each
     // returns 0 or -1.  NULL on ordinary disks, which fall back to the
     // per-sector path.
-    int (*read_page) (blkdev_t *dev, uint32_t page_index, uint8_t *buf);
-    int (*write_page)(blkdev_t *dev, uint32_t page_index, uint8_t *buf);
+    int (*read_page) (blkdev_t *dev, uint64_t page_index, uint8_t *buf);
+    int (*write_page)(blkdev_t *dev, uint64_t page_index, uint8_t *buf);
 };
 
 // Public API
@@ -89,29 +87,29 @@ int       blkdev_count       (void);       // total devices incl. partitions
 int       blkdev_disk_count  (void);       // whole-disk devices only
 // Per-device sector I/O. Partitions translate lba to (parent, start_lba+lba).
 // Returns 0 on success, -1 on a missing device / out-of-range lba.
-int blkdev_read (blkdev_t *dev, uint32_t lba, uint8_t *buf);
-int blkdev_write(blkdev_t *dev, uint32_t lba, uint8_t *buf);
+int blkdev_read (blkdev_t *dev, uint64_t lba, uint8_t *buf);
+int blkdev_write(blkdev_t *dev, uint64_t lba, uint8_t *buf);
 
 // Optional whole-page I/O for RAM-backed devices (zram).  `page_index` counts
 // 4 KiB pages from the start of the device.  blkdev_read_page/write_page use
 // the device's page callbacks when it has them and otherwise loop the eight
 // sectors through blkdev_read/write, so every device supports both.
 void blkdev_set_page_ops(blkdev_t *dev,
-                         int (*read_page) (blkdev_t *dev, uint32_t page_index, uint8_t *buf),
-                         int (*write_page)(blkdev_t *dev, uint32_t page_index, uint8_t *buf));
-int  blkdev_read_page (blkdev_t *dev, uint32_t page_index, uint8_t *buf);
-int  blkdev_write_page(blkdev_t *dev, uint32_t page_index, uint8_t *buf);
+                         int (*read_page) (blkdev_t *dev, uint64_t page_index, uint8_t *buf),
+                         int (*write_page)(blkdev_t *dev, uint64_t page_index, uint8_t *buf));
+int  blkdev_read_page (blkdev_t *dev, uint64_t page_index, uint8_t *buf);
+int  blkdev_write_page(blkdev_t *dev, uint64_t page_index, uint8_t *buf);
 
 // Whole-disk convenience helpers used by swap / fallback drivers: read/write
 // on the boot device (kept for compatibility with the pre-partition layer).
-void blkdev_read_sector (uint32_t lba, uint8_t *buf);
-void blkdev_write_sector(uint32_t lba, uint8_t *buf);
+void blkdev_read_sector (uint64_t lba, uint8_t *buf);
+void blkdev_write_sector(uint64_t lba, uint8_t *buf);
 
 /* Register a whole-disk block device (typically from a storage kmod).
  * First successful registration becomes blkdev_get_boot(). */
-int register_blkdev(const char *name, uint32_t max_lba,
-                    void (*read_sector)(uint32_t lba, uint8_t *buf),
-                    void (*write_sector)(uint32_t lba, uint8_t *buf));
+int register_blkdev(const char *name, uint64_t max_lba,
+                    void (*read_sector)(uint64_t lba, uint8_t *buf),
+                    void (*write_sector)(uint64_t lba, uint8_t *buf));
 
 // Mark a whole-disk device as a boot candidate or not.  RAM-backed devices
 // (zram) pass 0: the boot device is what mntfs mounts the root filesystem
@@ -133,7 +131,7 @@ void blkdev_set_probe_hook(void (*fn)(blkdev_t *disk));
 // Partition-layer API ------------------------------------------------------
 // Add a partition sub-device of `disk`. Returns the new device or NULL.
 blkdev_t *blkdev_add_partition(blkdev_t *disk, uint32_t part_no,
-                               uint32_t start_lba, uint32_t len_lba,
+                               uint64_t start_lba, uint64_t len_lba,
                                uint8_t ptype, uint8_t table);
 
 // Drop every partition of `disk` (blkdev entries only; devfs cleanup is the
