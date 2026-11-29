@@ -113,10 +113,13 @@ static devfs_driver_t drv_blk = {
     .write  = _blk_write,
 };
 
-// Return the device node size in bytes (saturating to 32-bit range).
-static uint32_t blk_node_size(blkdev_t *bd) {
-    uint64_t bytes = (uint64_t)bd->max_lba * 512ull;
-    return bytes < 0x100000000ull ? (uint32_t)bytes : 0xFFFFFFFFu;
+// Device node size in bytes.  The whole VFS carries 64-bit offsets and sizes
+// (vfs_node.size, cact_stat_t.size), so a whole disk must report its real
+// byte capacity rather than collapsing to 4 GiB-1 as soon as it passes the
+// 32-bit mark.  The block layer already bounds it at BLKDEV_MAX_LBA sectors
+// (2 TiB), so max_lba*512 cannot overflow a u64.
+static uint64_t blk_node_size(blkdev_t *bd) {
+    return (uint64_t)bd->max_lba * 512ull;
 }
 
 int vfsdev_register_block_device(blkdev_t *bd) {

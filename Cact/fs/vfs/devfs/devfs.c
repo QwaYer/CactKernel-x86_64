@@ -186,7 +186,7 @@ static void _fill_entry(devfs_entry_t *e) {
         // node->priv (see vfs_readlink_node), so no ops table is needed.
         e->node.type = VFS_SYMLINK;
         e->node.mode = 0777;
-        e->node.size = (uint32_t)strlen(e->link_target);
+        e->node.size = strlen(e->link_target);
         e->node.priv = e->link_target;
         return;
     }
