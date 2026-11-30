@@ -72,6 +72,12 @@ pub fn drm_gem_create(dev: *mut DrmDevice, size: u32) -> *mut GemObject {
         kfree(obj as *mut u8);
         return core::ptr::null_mut();
     }
+    // `memfd_create` hands back a handle with a zero fd count — the reference is
+    // taken by whoever keeps the handle.  The object must take its own, or the
+    // memfd would be freed (`maybe_free_locked`) the moment a client unmaps it,
+    // while the object still reads it.  Every failure path below releases it
+    // with `memfd_close`, and `drm_gem_free` releases it on the last unref.
+    memfd_ref(h);
     // `h` is the live memfd just created and `rounded` its requested size.
     if memfd_truncate(h, rounded as u64) != 0 {
         // `h` is the live memfd; `obj` is the un-published object.
