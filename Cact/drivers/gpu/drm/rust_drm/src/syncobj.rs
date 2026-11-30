@@ -433,6 +433,100 @@ fn find_state(file: *mut DrmFile, handle: u32, point: u64, flags: u32) -> c_int 
     }
 }
 
+/* ── the driver-facing fence pair (a GPU module's execbuf in/out fence) ─── */
+/*
+ * A GPU module has no fence objects either, so the two fence questions its
+ * submission asks — "wait for what this client's syncobj stands for" and "make
+ * this client's syncobj stand for my completed work" — are the same two
+ * operations the SYNCOBJ_* ioctls perform, on the *client's own* handles.  The
+ * driver resolves them here rather than through an ioctl because it holds the
+ * client's `DrmFile` and the handle the client passed in the execbuf flags.
+ */
+
+/// Wait until the state `handle` carries at `point` is there, the way
+/// `DRM_IOCTL_SYNCOBJ_WAIT` waits: `point == 0` on a binary object is "any
+/// state" (its signalled bit), and on a timeline object any point it has
+/// reached.  Returns 0, or `-ENOENT` for an unknown handle, `-EINVAL` for a
+/// point on an object that has none, `-ETIME` when the bounded wait runs out.
+/// `timeout_nsec <= 0` means "no timeout", still bounded — as above, nothing in
+/// this kernel produces a point on its own, so a wait is a poll.
+pub fn syncobj_wait_handle(
+    file: *mut DrmFile,
+    handle: u32,
+    point: u64,
+    timeout_nsec: i64,
+) -> c_int {
+    if file.is_null() {
+        return -22;
+    }
+    // `object_of`'s contract: `file` is the caller's open client.
+    let o = object_of(file, handle);
+    if o.is_null() {
+        return -2; // -ENOENT
+    }
+    // `o` is the live object; a binary object has no points, so a non-zero one
+    // is a bad argument — as on Linux, where the sequence lookup fails.
+    if !state_of(o).takes_point(point) {
+        return -22;
+    }
+    let mut ticks = wait_ticks(timeout_nsec);
+    loop {
+        // `o` is the live object; the state is re-read because another client
+        // can move it while this one waits.
+        if state_of(o).reached(point) {
+            return 0;
+        }
+        if ticks == 0 {
+            return -62; // -ETIME
+        }
+        ticks -= 1;
+        // `sleep_ticks` suspends the calling task for one tick.
+        sleep_ticks(1);
+    }
+}
+
+/// Move the client's syncobj `handle` forward past `point` — the out-fence half
+/// of a submission, the same state a `TIMELINE_SIGNAL` (a timeline object) or a
+/// `SIGNAL` (a binary one) would put there.  Returns 0, or `-ENOENT` for an
+/// unknown handle, `-EINVAL` when the shape does not match (a point on a binary
+/// object, or `point == 0` on a timeline one).
+pub fn syncobj_signal_handle(file: *mut DrmFile, handle: u32, point: u64) -> c_int {
+    if file.is_null() {
+        return -22;
+    }
+    // `object_of`'s contract: `file` is the caller's open client.
+    let o = object_of(file, handle);
+    if o.is_null() {
+        return -2; // -ENOENT
+    }
+    let mut st = state_of(o);
+    if !st.takes_point(point) {
+        return -22;
+    }
+    if point != 0 {
+        st.advance(point);
+    } else if st.timeline {
+        // A timeline object moves by point; the bit is not its shape.
+        return -22;
+    } else {
+        st.signal();
+    }
+    // `o` is the live object; this reads its id, for the registrations waiting
+    // on it.
+    let id = ptr::as_ref(o).id;
+    // `o` is the live object; writing back the state that moved.
+    set_state(o, st);
+    // A signal is the moment a registered eventfd (and an exported sync-file
+    // fd) can fire.
+    // `file` is the caller's open client; this reads its device.
+    let dev = ptr::as_ref(file).dev;
+    if !dev.is_null() {
+        // `eventfd_reap`'s contract: `dev` is that live device.
+        eventfd_reap(dev, id, true);
+    }
+    0
+}
+
 /* ── eventfd registrations ──────────────────────────────────────────────── */
 
 /// Add a registration under the device lock, so it cannot be lost against a

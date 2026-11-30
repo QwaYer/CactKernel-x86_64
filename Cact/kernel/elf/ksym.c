@@ -199,6 +199,12 @@ static const ksym_entry_t ksym_table[] = {
     { "drm_gem_prime_handle_to_fd",  (uintptr_t)drm_gem_prime_handle_to_fd },
     { "drm_gem_prime_fd_to_handle",  (uintptr_t)drm_gem_prime_fd_to_handle },
 
+    /* Syncobj, as the fence pair a GPU module's submission resolves against the
+     * client's own handles (drm_drv.h): wait on an execbuf in-syncobj, signal
+     * an out-syncobj once the submitted work is done. */
+    { "drm_syncobj_wait_handle",     (uintptr_t)drm_syncobj_wait_handle },
+    { "drm_syncobj_signal_handle",   (uintptr_t)drm_syncobj_signal_handle },
+
     /* Compiler runtime for 64-bit arithmetic in modules. */
     { "__divdi3",                    (uintptr_t)__divdi3 },
     { "__moddi3",                    (uintptr_t)__moddi3 },

@@ -232,3 +232,24 @@ pub unsafe extern "C" fn drm_gem_prime_fd_to_handle(
 ) -> c_int {
     cact_drm::gem::drm_gem_prime_fd_to_handle(dev, file, fd, handle_out)
 }
+
+/* ── syncobj: the fence pair a GPU module's submission uses ─────────────── */
+
+#[no_mangle]
+pub unsafe extern "C" fn drm_syncobj_wait_handle(
+    file: *mut DrmFile,
+    handle: u32,
+    point: u64,
+    timeout_nsec: i64,
+) -> c_int {
+    cact_drm::syncobj::syncobj_wait_handle(file, handle, point, timeout_nsec)
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn drm_syncobj_signal_handle(
+    file: *mut DrmFile,
+    handle: u32,
+    point: u64,
+) -> c_int {
+    cact_drm::syncobj::syncobj_signal_handle(file, handle, point)
+}

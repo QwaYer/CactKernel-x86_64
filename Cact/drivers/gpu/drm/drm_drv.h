@@ -363,6 +363,18 @@ int  drm_gem_prime_handle_to_fd(struct drm_device *dev, struct drm_file *file,
 int  drm_gem_prime_fd_to_handle(struct drm_device *dev, struct drm_file *file,
                                 int fd, uint32_t *handle_out);
 
+/* Syncobj, as the fence pair a GPU driver module's submission resolves against
+ * the client's own handles: wait for the state a client's in-syncobj stands for
+ * (its execbuf in-fence), and move a client's out-syncobj once the work it
+ * submitted is done.  `point` selects the shape — 0 is a binary object's
+ * signalled bit, non-zero a timeline object's point — exactly as the SYNCOBJ_*
+ * ioctls do; both return 0 or a negative errno (`-ENOENT` unknown handle,
+ * `-EINVAL` wrong shape, `-ETIME` a wait that ran out). */
+int drm_syncobj_wait_handle(struct drm_file *file, uint32_t handle,
+                            uint64_t point, int64_t timeout_nsec);
+int drm_syncobj_signal_handle(struct drm_file *file, uint32_t handle,
+                              uint64_t point);
+
 /* --------------------------------------------------------------- logging */
 
 #endif /* DRM_DRV_H */

@@ -50,7 +50,9 @@ pub mod gem;
 mod ioctl;
 pub mod mode;
 pub mod structs;
-mod syncobj;
+/// Public because the C ABI (`kernel_abi`) needs the driver-facing fence pair
+/// (`syncobj_wait_handle` / `syncobj_signal_handle`) for a GPU module's execbuf.
+pub mod syncobj;
 /// The syncobj state model, in a module of its own so the host-side unit tests
 /// (`Kernel-Unit-Tests-for-Cact`) can include it: pure rules, no FFI.
 mod syncobj_state;
