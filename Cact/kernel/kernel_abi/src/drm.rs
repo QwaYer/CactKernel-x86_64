@@ -258,3 +258,12 @@ pub unsafe extern "C" fn drm_syncobj_signal_handle(
 pub unsafe extern "C" fn drm_fence_export_fd(dev: *mut DrmDevice, fd_out: *mut c_int) -> c_int {
     cact_drm::syncobj::fence_export_fd(dev, fd_out)
 }
+
+#[no_mangle]
+pub unsafe extern "C" fn drm_syncobj_wait_fd(
+    file: *mut DrmFile,
+    fd: c_int,
+    timeout_nsec: i64,
+) -> c_int {
+    cact_drm::syncobj::syncobj_wait_fd(file, fd, timeout_nsec)
+}

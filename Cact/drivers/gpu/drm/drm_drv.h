@@ -385,6 +385,13 @@ int drm_syncobj_signal_handle(struct drm_file *file, uint32_t handle,
  * a negative errno. */
 int drm_fence_export_fd(struct drm_device *dev, int *fd_out);
 
+/* Wait for the state a sync-file **fd** stands for — the in-fence half of a
+ * submission (`I915_EXEC_FENCE_IN` / `_SUBMIT`), which the execbuf uapi carries
+ * as a sync_file fd.  `fd` must be one this device exported; `-EINVAL` when it
+ * is not (the errno the execbuf uapi documents), `-ETIME` when the bounded wait
+ * runs out. */
+int drm_syncobj_wait_fd(struct drm_file *file, int fd, int64_t timeout_nsec);
+
 /* --------------------------------------------------------------- logging */
 
 #endif /* DRM_DRV_H */

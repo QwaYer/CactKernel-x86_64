@@ -495,6 +495,61 @@ pub fn syncobj_wait_handle(
     }
 }
 
+/// Wait until the state the exported sync-file `fd` stands for is there — the
+/// in-fence half of a submission (`I915_EXEC_FENCE_IN` / `_SUBMIT`), which the
+/// execbuf uapi carries as a sync_file **fd**, not a handle.
+///
+/// The fd must be one this device exported (a client's `SYNCOBJ_HANDLE_TO_FD`,
+/// or the driver's own `fence_export_fd`); `-EINVAL` when it is not — which is
+/// the errno the execbuf uapi documents for "the sync_file fd cannot be found".
+/// `timeout_nsec <= 0` means "no timeout", still bounded (a wait here is a poll:
+/// nothing in this kernel produces a point on its own).
+///
+/// `file` is an open client.
+pub fn syncobj_wait_fd(file: *mut DrmFile, fd: c_int, timeout_nsec: i64) -> c_int {
+    if file.is_null() {
+        return -22;
+    }
+    // `file` is the caller's live client; this reads its device.
+    let dev = ptr::as_ref(file).dev;
+    if dev.is_null() {
+        return -22;
+    }
+    let mut id = 0u32;
+    // `dev` is the live device; this borrow of its exported-fd table is
+    // consumed by the scan.
+    let sync_fds = &ptr::as_ref(dev).sync_fds;
+    for &(efd, sid, _) in sync_fds.iter() {
+        if efd == fd {
+            id = sid;
+            break;
+        }
+    }
+    if id == 0 {
+        return -22; // not a sync file this device exported
+    }
+    // `dev` is the live device that owns the id, so this finds the live object
+    // or null.
+    let o = ptr::as_ref(dev).find_syncobj(id);
+    if o.is_null() {
+        return -22;
+    }
+    let mut ticks = wait_ticks(timeout_nsec);
+    loop {
+        // `o` is the live object; the state is re-read because another client
+        // can move it while this one waits.
+        if state_of(o).reached(0) {
+            return 0;
+        }
+        if ticks == 0 {
+            return -62; // -ETIME
+        }
+        ticks -= 1;
+        // `sleep_ticks` suspends the calling task for one tick.
+        sleep_ticks(1);
+    }
+}
+
 /// Move the client's syncobj `handle` forward — the out-fence half of a
 /// submission.
 ///
