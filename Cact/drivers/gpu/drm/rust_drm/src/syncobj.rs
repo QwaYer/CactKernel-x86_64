@@ -485,11 +485,15 @@ pub fn syncobj_wait_handle(
     }
 }
 
-/// Move the client's syncobj `handle` forward past `point` — the out-fence half
-/// of a submission, the same state a `TIMELINE_SIGNAL` (a timeline object) or a
-/// `SIGNAL` (a binary one) would put there.  Returns 0, or `-ENOENT` for an
-/// unknown handle, `-EINVAL` when the shape does not match (a point on a binary
-/// object, or `point == 0` on a timeline one).
+/// Move the client's syncobj `handle` forward — the out-fence half of a
+/// submission.
+///
+/// `point == 0` is the driver's "this fence is now complete": a binary object's
+/// bit is set, a timeline object moves on to its next point (`reached(0)` then
+/// holds for anyone waiting on it, which is how a later execbuf or KMS flip
+/// takes it as an in-fence).  A non-zero `point` moves a timeline object to
+/// that point and is `-EINVAL` on a binary one.  Returns 0, or `-ENOENT` for an
+/// unknown handle.
 pub fn syncobj_signal_handle(file: *mut DrmFile, handle: u32, point: u64) -> c_int {
     if file.is_null() {
         return -22;
@@ -500,14 +504,14 @@ pub fn syncobj_signal_handle(file: *mut DrmFile, handle: u32, point: u64) -> c_i
         return -2; // -ENOENT
     }
     let mut st = state_of(o);
-    if !st.takes_point(point) {
-        return -22;
-    }
     if point != 0 {
+        // A point belongs to a timeline object; a binary one has none.
+        if !st.takes_point(point) {
+            return -22;
+        }
         st.advance(point);
     } else if st.timeline {
-        // A timeline object moves by point; the bit is not its shape.
-        return -22;
+        st.advance(st.point + 1);
     } else {
         st.signal();
     }
