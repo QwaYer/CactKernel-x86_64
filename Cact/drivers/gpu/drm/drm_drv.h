@@ -378,6 +378,13 @@ int drm_syncobj_wait_handle(struct drm_file *file, uint32_t handle,
 int drm_syncobj_signal_handle(struct drm_file *file, uint32_t handle,
                               uint64_t point);
 
+/* The device's own fence, as an fd: a completed fence the client can hold or
+ * hand to another ioctl/process — the primitive an execbuf out-fence
+ * (I915_EXEC_FENCE_OUT) is built from.  It has no client handle: the fd is its
+ * only name, and closing it frees the object.  Returns 0 with `*fd_out` set, or
+ * a negative errno. */
+int drm_fence_export_fd(struct drm_device *dev, int *fd_out);
+
 /* --------------------------------------------------------------- logging */
 
 #endif /* DRM_DRV_H */

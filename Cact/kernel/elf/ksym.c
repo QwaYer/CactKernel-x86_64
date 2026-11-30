@@ -204,6 +204,7 @@ static const ksym_entry_t ksym_table[] = {
      * an out-syncobj once the submitted work is done. */
     { "drm_syncobj_wait_handle",     (uintptr_t)drm_syncobj_wait_handle },
     { "drm_syncobj_signal_handle",   (uintptr_t)drm_syncobj_signal_handle },
+    { "drm_fence_export_fd",         (uintptr_t)drm_fence_export_fd },
 
     /* Compiler runtime for 64-bit arithmetic in modules. */
     { "__divdi3",                    (uintptr_t)__divdi3 },

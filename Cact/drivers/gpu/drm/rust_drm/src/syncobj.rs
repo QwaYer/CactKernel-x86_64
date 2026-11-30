@@ -177,6 +177,10 @@ const MAX_SYNCOBJ_HANDLES: usize = 64;
 struct SyncFileRef {
     dev: *mut DrmDevice,
     id: u32,
+    /// Set for an object the *device* created for its own fence (a submission's
+    /// out-fence, `fence_export_fd`): it has no client handle, so the fd is the
+    /// only thing that names it and closing it is what frees the object.
+    driver_owned: bool,
 }
 
 /// Is the object the sync-file fd stands for done?  A binary object is done when
@@ -245,6 +249,12 @@ extern "C" fn sync_file_release(node: *mut VfsNode, _f: *mut File) {
     if !dev.is_null() {
         // `dev` is the live device; this drops the export record for `node`.
         ptr::as_mut(dev).sync_fds.retain(|&(_, sid, n)| !(n == node && sid == id));
+        // A device-owned fence had no handle: this fd was the only name for the
+        // object, so closing it is what frees the object.
+        if ptr::as_ref(r).driver_owned {
+            // `dev` is the live device that owns the object.
+            ptr::as_mut(dev).syncobj_destroy(id);
+        }
     }
     // `r` was allocated by `kmalloc` and is owned by this node.
     kfree(r as *mut u8);
@@ -531,6 +541,102 @@ pub fn syncobj_signal_handle(file: *mut DrmFile, handle: u32, point: u64) -> c_i
     0
 }
 
+/* ── the sync-file fd ───────────────────────────────────────────────────── */
+
+/// Publish the object `id` as a new fd of the sync-file shape and return it (a
+/// negative errno on failure).  An object already exported hands back the same
+/// fd, as on Linux.  `driver_owned` marks an object the device made for its own
+/// fence (see [`SyncFileRef`]), which the fd's release then frees.
+///
+/// `dev` is a live device and `id` one of its objects.
+fn export_fd(dev: *mut DrmDevice, id: u32, driver_owned: bool) -> c_int {
+    // `dev` is the live device; this borrow of its exported-fd table is
+    // consumed by the scan.
+    let sync_fds = &ptr::as_ref(dev).sync_fds;
+    for &(fd, sid, _) in sync_fds.iter() {
+        if sid == id {
+            return fd;
+        }
+    }
+
+    let node = cact_mm::kmalloc(core::mem::size_of::<VfsNode>()) as *mut VfsNode;
+    if node.is_null() {
+        return -12;
+    }
+    // `node` is the fresh `kmalloc` node just checked non-null, so zeroing
+    // one `VfsNode` covers exactly that allocation.
+    ptr::write_bytes(node, 0, 1);
+    {
+        // `node` is the fresh, exclusively-owned node; this borrow is
+        // consumed by the field stores below.
+        let node = ptr::as_mut(node);
+        // `node.name` is a zeroed 128-byte array and the literal is
+        // NUL-terminated, so copying it names the node as `copy_cstr` did.
+        let name = b"syncobj\0";
+        ptr::copy_nonoverlapping(name.as_ptr(), node.name.as_mut_ptr(), name.len());
+        node.ntype = VFS_CHARDEVICE;
+        node.fops = core::ptr::addr_of_mut!(SYNC_FILE_FOPS);
+    }
+
+    let r = cact_mm::kmalloc(core::mem::size_of::<SyncFileRef>()) as *mut SyncFileRef;
+    if r.is_null() {
+        // `node` is the un-published node allocated above.
+        kfree(node as *mut u8);
+        return -12;
+    }
+    {
+        // `r` is the fresh, exclusively-owned export record; this borrow is
+        // consumed by the field stores below.
+        let r_ref = ptr::as_mut(r);
+        r_ref.dev = dev;
+        r_ref.id = id;
+        r_ref.driver_owned = driver_owned;
+    }
+    // `node` is the live node; storing its private export record.
+    ptr::as_mut(node).priv_ = r as *mut c_void;
+
+    // `node` is the live node to install as the new fd's file.
+    let fd = alloc_fd(node as *mut c_void);
+    if fd < 0 {
+        // `r` and `node` were allocated above and not published.
+        kfree(r as *mut u8);
+        // As above.
+        kfree(node as *mut u8);
+        return -24; // -EMFILE
+    }
+    // `dev` is the live device; recording the new export under the lock-free
+    // per-device table the other paths also touch.
+    ptr::as_mut(dev).sync_fds.push((fd, id, node));
+    fd
+}
+
+/// The device's own fence, as an fd the client can hold or hand to another
+/// ioctl/process — `I915_EXEC_FENCE_OUT`'s primitive.
+///
+/// The object is created **already signalled**: the driver calls this once the
+/// submission it stands for is done (this driver finishes every submission
+/// before execbuf returns), so a fence signalled here states exactly that.  It
+/// has no client handle — the fd is its only name, and closing the fd frees it.
+/// Returns 0 with `*fd_out` set, or a negative errno.
+pub fn fence_export_fd(dev: *mut DrmDevice, fd_out: *mut c_int) -> c_int {
+    if dev.is_null() || fd_out.is_null() {
+        return -22;
+    }
+    // `dev` is the caller's live device; this creates the completed binary
+    // object on it.
+    let id = ptr::as_mut(dev).syncobj_create(false, true, 0);
+    // `dev` is the live device; this publishes the object as an fd.
+    let fd = export_fd(dev, id, true);
+    if fd < 0 {
+        // Nothing else names the object, so failing to publish it frees it.
+        ptr::as_mut(dev).syncobj_destroy(id);
+        return fd;
+    }
+    // `fd_out` is the caller's out parameter.
+    ptr::write(fd_out, fd);
+    0
+}
+
 /* ── eventfd registrations ──────────────────────────────────────────────── */
 
 /// Add a registration under the device lock, so it cannot be lost against a
@@ -728,64 +834,12 @@ pub fn syncobj_ioctl_handle_to_fd(file: *mut DrmFile, arg: *mut c_void) -> c_int
     // `obj` is the live object; this reads its id.
     let id = ptr::as_ref(obj).id;
 
-    // Exporting the same object twice hands back the same fd, as on Linux.
-    // `dev` is the live device; this borrow of its exported-fd table is
-    // consumed by the scan.
-    let sync_fds = &ptr::as_ref(dev).sync_fds;
-    for &(fd, sid, _) in sync_fds.iter() {
-        if sid == id {
-            req.fd = fd;
-            return crate::ffi::drm_copy_out(arg, &req as *const _ as *const c_void, 16);
-        }
-    }
-
-    let node = cact_mm::kmalloc(core::mem::size_of::<VfsNode>()) as *mut VfsNode;
-    if node.is_null() {
-        return -12;
-    }
-    // `node` is the fresh `kmalloc` node just checked non-null, so zeroing
-    // one `VfsNode` covers exactly that allocation.
-    ptr::write_bytes(node, 0, 1);
-    {
-        // `node` is the fresh, exclusively-owned node; this borrow is
-        // consumed by the field stores below.
-        let node = ptr::as_mut(node);
-        // `node.name` is a zeroed 128-byte array and the literal is
-        // NUL-terminated, so copying it names the node as `copy_cstr` did.
-        let name = b"syncobj\0";
-        ptr::copy_nonoverlapping(name.as_ptr(), node.name.as_mut_ptr(), name.len());
-        node.ntype = VFS_CHARDEVICE;
-        node.fops = core::ptr::addr_of_mut!(SYNC_FILE_FOPS);
-    }
-
-    let r = cact_mm::kmalloc(core::mem::size_of::<SyncFileRef>()) as *mut SyncFileRef;
-    if r.is_null() {
-        // `node` is the un-published node allocated above.
-        kfree(node as *mut u8);
-        return -12;
-    }
-    {
-        // `r` is the fresh, exclusively-owned export record; this borrow is
-        // consumed by the field stores below.
-        let r_ref = ptr::as_mut(r);
-        r_ref.dev = dev;
-        r_ref.id = id;
-    }
-    // `node` is the live node; storing its private export record.
-    ptr::as_mut(node).priv_ = r as *mut c_void;
-
-    // `node` is the live node to install as the new fd's file.
-    let fd = alloc_fd(node as *mut c_void);
+    // `dev` is the live device; this publishes the object as an fd, reusing the
+    // one it was already exported as, as on Linux.
+    let fd = export_fd(dev, id, false);
     if fd < 0 {
-        // `r` and `node` were allocated above and not published.
-        kfree(r as *mut u8);
-        // As above.
-        kfree(node as *mut u8);
-        return -24; // -EMFILE
+        return fd;
     }
-    // `dev` is the live device; recording the new export under the lock-free
-    // per-device table the other paths also touch.
-    ptr::as_mut(dev).sync_fds.push((fd, id, node));
     req.fd = fd;
     crate::ffi::drm_copy_out(arg, &req as *const _ as *const c_void, 16)
 }
