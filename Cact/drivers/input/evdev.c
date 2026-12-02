@@ -26,11 +26,15 @@ extern void sched_sleep_ticks(uint32_t ticks);
 //     pushes, a process-context reader pops);
 //   * the HID-usage → Linux KEY_* mapping, so the producers only have to
 //     report "which usages are down" and the ASCII path is left alone;
-//   * the character device (read + EVIOC*), registered through devfs.
+//   * the character devices (read + EVIOC*), registered through devfs.
 //
-// Stage 1 covers the keyboard.  The mouse/tablet devices and poll(2) readiness
-// (libinput drives its devices through epoll) are the next stages; until then
-// the keyboard device reads block, which is enough for it to be exercised.
+// Three devices, matching what the USB HID layer can produce:
+//   /dev/input/event0 — keyboard  (EV_KEY)
+//   /dev/input/event1 — mouse     (EV_REL + EV_KEY/BTN)
+//   /dev/input/event2 — tablet    (EV_ABS + EV_KEY/BTN)
+//
+// poll(2) readiness (libinput drives its devices through epoll) is the next
+// stage; until then reads block, which is enough to exercise them.
 
 // ── HID usage → Linux keycode ──────────────────────────────────────────────
 // The boot-protocol keyboard report carries HID usage IDs (0x04 = 'a', …).
@@ -61,6 +65,9 @@ static const struct { uint8_t bit; uint8_t code; } hid_mods[8] = {
     { 0x10, KEY_RIGHTCTRL }, { 0x20, KEY_RIGHTSHIFT}, { 0x40, KEY_RIGHTALT }, { 0x80, KEY_RIGHTMETA },
 };
 
+// Mouse button bit → BTN_* code (bit0 left, bit1 right, bit2 middle).
+static const uint16_t btn_codes[3] = { BTN_LEFT, BTN_RIGHT, BTN_MIDDLE };
+
 // ── Device ─────────────────────────────────────────────────────────────────
 #define EVDEV_BUF 256                       /* events; 256 × 24 B = 6 KiB */
 #define EVDEV_KEYBITS ((0x2ff / 8) + 1)     /* KEY_MAX = 0x2ff → 96 bytes */
@@ -68,6 +75,7 @@ static const struct { uint8_t bit; uint8_t code; } hid_mods[8] = {
 #define EVDEV_RELBITS ((REL_MAX / 8) + 1)
 #define EVDEV_ABSBITS ((ABS_MAX / 8) + 1)
 #define EVDEV_PROPBITS ((INPUT_PROP_MAX / 8) + 1)
+#define EVDEV_ABS_MAX 32767                 /* HID tablet reports 0..32767 */
 
 typedef struct evdev_dev {
     struct input_event buf[EVDEV_BUF];
@@ -75,6 +83,9 @@ typedef struct evdev_dev {
 
     char     name[64];
     uint16_t bustype, vendor, product, version;
+
+    uint8_t  btn_state;                     /* last button bits, for edge events */
+    struct input_absinfo abs[ABS_MAX + 1];  /* per-axis description + current value */
 
     uint8_t  evbits[EVDEV_EVBITS];
     uint8_t  keybits[EVDEV_KEYBITS];
@@ -84,6 +95,8 @@ typedef struct evdev_dev {
 } evdev_dev_t;
 
 static evdev_dev_t evdev_kbd;
+static evdev_dev_t evdev_mouse;
+static evdev_dev_t evdev_tablet;
 
 // The only producer is the HID report handler; the consumer is a process doing
 // read(2).  Push is lock-free: the writer never touches `rd` except to test it,
@@ -104,6 +117,19 @@ static void evdev_push(evdev_dev_t *d, uint16_t type, uint16_t code, int32_t val
 }
 
 static void setbit(uint8_t *bits, uint32_t n) { bits[n / 8] |= (uint8_t)(1u << (n % 8)); }
+
+// Emit button edges against the device's last state; returns 1 if anything
+// changed.
+static int evdev_buttons(evdev_dev_t *d, uint8_t buttons) {
+    int changed = 0;
+    for (int i = 0; i < 3; i++) {
+        int now = (buttons >> i) & 1;
+        int was = (d->btn_state >> i) & 1;
+        if (now != was) { evdev_push(d, EV_KEY, btn_codes[i], now); changed = 1; }
+    }
+    d->btn_state = buttons & 0x07;
+    return changed;
+}
 
 void evdev_hid_keyboard(const uint8_t keycode[6], const uint8_t prev[6],
                         uint8_t modifier, uint8_t prev_modifier) {
@@ -134,6 +160,37 @@ void evdev_hid_keyboard(const uint8_t keycode[6], const uint8_t prev[6],
         int was = (prev_modifier & hid_mods[i].bit) ? 1 : 0;
         if (now != was) { evdev_push(d, EV_KEY, hid_mods[i].code, now); changed = 1; }
     }
+
+    if (changed) evdev_push(d, EV_SYN, SYN_REPORT, 0);
+}
+
+void evdev_hid_mouse(int dx, int dy, uint8_t buttons, int wheel) {
+    evdev_dev_t *d = &evdev_mouse;
+    int changed = 0;
+
+    if (dx)    { evdev_push(d, EV_REL, REL_X,     dx);    changed = 1; }
+    if (dy)    { evdev_push(d, EV_REL, REL_Y,     dy);    changed = 1; }
+    if (wheel) { evdev_push(d, EV_REL, REL_WHEEL, wheel); changed = 1; }
+    changed |= evdev_buttons(d, buttons);
+
+    if (changed) evdev_push(d, EV_SYN, SYN_REPORT, 0);
+}
+
+void evdev_hid_tablet(uint16_t x, uint16_t y, uint8_t buttons) {
+    evdev_dev_t *d = &evdev_tablet;
+    int changed = 0;
+
+    if (x != (uint16_t)d->abs[ABS_X].value) {
+        d->abs[ABS_X].value = x;
+        evdev_push(d, EV_ABS, ABS_X, x);
+        changed = 1;
+    }
+    if (y != (uint16_t)d->abs[ABS_Y].value) {
+        d->abs[ABS_Y].value = y;
+        evdev_push(d, EV_ABS, ABS_Y, y);
+        changed = 1;
+    }
+    changed |= evdev_buttons(d, buttons);
 
     if (changed) evdev_push(d, EV_SYN, SYN_REPORT, 0);
 }
@@ -225,10 +282,10 @@ static int evdev_ioctl_dev(evdev_dev_t *d, uint32_t cmd, void *arg) {
         return copy_out_bits(arg, sz, src, len);
     }
     if (nr >= 0x40 && nr < 0x80) {                      /* EVIOCGABS(abs) */
-        struct input_absinfo ai;
-        memset(&ai, 0, sizeof ai);
-        if (!validate_user_ptr(arg, sizeof ai)) return -1;
-        memcpy(arg, &ai, sizeof ai);
+        uint32_t ax = nr - 0x40;
+        if (ax > ABS_MAX) return -1;
+        if (!validate_user_ptr(arg, sizeof(struct input_absinfo))) return -1;
+        memcpy(arg, &d->abs[ax], sizeof(struct input_absinfo));
         return 0;
     }
     return -1;
@@ -264,27 +321,62 @@ static int _evdev_ioctl(void *p, uint32_t cmd, void *arg) {
 
 static devfs_driver_t drv_evdev = { .read = _evdev_read, .ioctl = _evdev_ioctl };
 
-int evdev_init(void) {
-    evdev_dev_t *d = &evdev_kbd;
+// Common device bring-up: identity plus the event-type bit every device has.
+static void dev_common(evdev_dev_t *d, const char *name, uint16_t product) {
     memset(d, 0, sizeof *d);
-
-    strcpy(d->name, "CactOS USB Keyboard");
+    strcpy(d->name, name);
     d->bustype = 0x03;                                  /* BUS_USB */
     d->vendor  = 0x0001;
-    d->product = 0x0001;
-
+    d->product = product;
     setbit(d->evbits, EV_SYN);
+}
+
+static void dev_keyboard(evdev_dev_t *d) {
+    dev_common(d, "CactOS USB Keyboard", 0x0001);
     setbit(d->evbits, EV_KEY);
     for (uint32_t u = 0; u < 256; u++) {
         uint8_t kc = hid_keyboard[u];
         if (kc) setbit(d->keybits, kc);
     }
     for (unsigned i = 0; i < 8; i++) setbit(d->keybits, hid_mods[i].code);
+}
 
-    if (!register_chrdev("input/event0", DEVFS_F_CHAR, &drv_evdev, d)) {
-        pr_warn("evdev: could not register /dev/input/event0");
+static void dev_pointer(evdev_dev_t *d, const char *name, uint16_t product) {
+    dev_common(d, name, product);
+    setbit(d->evbits, EV_KEY);
+    for (unsigned i = 0; i < 3; i++) setbit(d->keybits, btn_codes[i]);
+}
+
+static void dev_mouse(evdev_dev_t *d) {
+    dev_pointer(d, "CactOS USB Mouse", 0x0002);
+    setbit(d->evbits, EV_REL);
+    setbit(d->relbits, REL_X);
+    setbit(d->relbits, REL_Y);
+    setbit(d->relbits, REL_WHEEL);
+}
+
+static void dev_tablet(evdev_dev_t *d) {
+    dev_pointer(d, "CactOS USB Tablet", 0x0003);
+    setbit(d->evbits, EV_ABS);
+    setbit(d->absbits, ABS_X);
+    setbit(d->absbits, ABS_Y);
+    for (unsigned ax = ABS_X; ax <= ABS_Y; ax++) {
+        d->abs[ax].minimum = 0;
+        d->abs[ax].maximum = EVDEV_ABS_MAX;
+    }
+}
+
+int evdev_init(void) {
+    dev_keyboard(&evdev_kbd);
+    dev_mouse(&evdev_mouse);
+    dev_tablet(&evdev_tablet);
+
+    if (!register_chrdev("input/event0", DEVFS_F_CHAR, &drv_evdev, &evdev_kbd) ||
+        !register_chrdev("input/event1", DEVFS_F_CHAR, &drv_evdev, &evdev_mouse) ||
+        !register_chrdev("input/event2", DEVFS_F_CHAR, &drv_evdev, &evdev_tablet)) {
+        pr_warn("evdev: could not register /dev/input/eventN");
         return -1;
     }
-    pr_info("%s: /dev/input/event0 (keyboard) ready\n", "evdev");
+    pr_info("%s: /dev/input/event0..2 (keyboard, mouse, tablet) ready\n", "evdev");
     return 0;
 }

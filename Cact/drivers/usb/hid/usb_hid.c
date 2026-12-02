@@ -506,6 +506,10 @@ static void hid_process_mouse(hid_mouse_report_t *rep) {
     if (mouse_x >= (int)fb_get_width())  mouse_x = (int)fb_get_width()  - 1;
     if (mouse_y >= (int)fb_get_height()) mouse_y = (int)fb_get_height() - 1;
     mouse_buttons = usb_mouse_buttons;
+
+    /* Mirror into /dev/input/event1 for libinput: raw relative motion and
+     * button edges (the framebuffer cursor above keeps its own sign). */
+    evdev_hid_mouse(rep->x, rep->y, rep->buttons & 0x07, rep->wheel);
 }
 
 static void hid_process_tablet(hid_tablet_report_t *rep) {
@@ -527,6 +531,10 @@ static void hid_process_tablet(hid_tablet_report_t *rep) {
     usb_mouse_buttons  = mouse_buttons;
     usb_mouse_dx       = 0;
     usb_mouse_dy       = 0;
+
+    /* Mirror into /dev/input/event2: absolute position (the report's native
+     * 0..32767) and button edges. */
+    evdev_hid_tablet(rep->x, rep->y, rep->buttons & 0x07);
 }
 
 

@@ -102,4 +102,12 @@ int  evdev_init(void);
 void evdev_hid_keyboard(const uint8_t keycode[6], const uint8_t prev[6],
                         uint8_t modifier, uint8_t prev_modifier);
 
+// Feed one HID mouse report: relative motion (REL_X/REL_Y), the wheel
+// (REL_WHEEL) and the button bits (bit0 left, bit1 right, bit2 middle).
+void evdev_hid_mouse(int dx, int dy, uint8_t buttons, int wheel);
+
+// Feed one HID tablet report: absolute position in the 0..32767 the report
+// uses (ABS_X/ABS_Y) and the button bits.
+void evdev_hid_tablet(uint16_t x, uint16_t y, uint8_t buttons);
+
 #endif
