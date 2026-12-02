@@ -8,6 +8,7 @@
 #include "validate.h"
 #include "devfs.h"
 #include "tick.h"
+#include "ioctl_abi.h"   /* cact_stat_t: the node's st_rdev */
 
 extern void sched_sleep_ticks(uint32_t ticks);
 
@@ -83,6 +84,7 @@ typedef struct evdev_dev {
 
     char     name[64];
     uint16_t bustype, vendor, product, version;
+    int      index;                         /* eventN minor, reported as st_rdev */
 
     uint8_t  btn_state;                     /* last button bits, for edge events */
     struct input_absinfo abs[ABS_MAX + 1];  /* per-axis description + current value */
@@ -337,8 +339,21 @@ static int _ev_poll(struct vfs_node *node, uint32_t events) {
     if (events & EVDEV_POLLOUT) rev |= EVDEV_POLLOUT;
     return rev;
 }
+// libinput verifies an opened fd by mapping st_rdev back to a device, so the
+// nodes carry an input device number (major 13, minor = eventN), exactly as the
+// DRM nodes carry theirs.  The generic stat fields come from the VFS; only rdev
+// is added here.
+extern void vfs_fill_stat(struct vfs_node *node, void *buf);
+
+static int _ev_stat(struct vfs_node *node, void *buf) {
+    vfs_fill_stat(node, buf);
+    evdev_dev_t *d = evdev_of(node);
+    if (d) ((cact_stat_t *)buf)->rdev = (13u << 8) | ((uint32_t)d->index & 0xff);
+    return 0;
+}
 static vfs_ops_t evdev_ops = {
     .read = _ev_read, .write = _ev_write, .ioctl = _ev_ioctl, .poll = _ev_poll,
+    .stat = _ev_stat,
 };
 
 // Common device bring-up: identity plus the event-type bit every device has.
@@ -390,6 +405,9 @@ int evdev_init(void) {
     dev_keyboard(&evdev_kbd);
     dev_mouse(&evdev_mouse);
     dev_tablet(&evdev_tablet);
+    evdev_kbd.index    = 0;
+    evdev_mouse.index  = 1;
+    evdev_tablet.index = 2;
 
     devfs_entry_t *e0 = register_chrdev("input/event0", DEVFS_F_CHAR, &drv_evdev, &evdev_kbd);
     devfs_entry_t *e1 = register_chrdev("input/event1", DEVFS_F_CHAR, &drv_evdev, &evdev_mouse);
