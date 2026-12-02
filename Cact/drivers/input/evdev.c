@@ -107,8 +107,8 @@ static void evdev_push(evdev_dev_t *d, uint16_t type, uint16_t code, int32_t val
 
     uint32_t t = timer_ticks_get();
     struct input_event *e = &d->buf[d->wr];
-    e->sec  = t / 100;                      /* timer runs at 100 Hz */
-    e->usec = (uint32_t)(t % 100) * 10000;
+    e->input_event_sec  = t / 100;          /* timer runs at 100 Hz */
+    e->input_event_usec = (uint32_t)(t % 100) * 10000;
     e->type  = type;
     e->code  = code;
     e->value = value;
@@ -196,26 +196,10 @@ void evdev_hid_tablet(uint16_t x, uint16_t y, uint8_t buttons) {
 }
 
 // ── Capability-query ioctls ────────────────────────────────────────────────
-// Real Linux _IOC encoding (as the DRM uapi does), so the numbers libinput
-// sends match ours without a shared header.  sys_ioctl forwards the whole
-// 0x8000_xxxx family to the node's ioctl, so nothing else intercepts them.
-#define EVDEV_IOC_NRBITS   8
-#define EVDEV_IOC_TYPEBITS 8
-#define EVDEV_IOC_SIZEBITS 14
-#define EVDEV_IOC_NRSHIFT   0
-#define EVDEV_IOC_TYPESHIFT (EVDEV_IOC_NRSHIFT + EVDEV_IOC_NRBITS)
-#define EVDEV_IOC_SIZESHIFT (EVDEV_IOC_TYPESHIFT + EVDEV_IOC_TYPEBITS)
-#define EVDEV_IOC_DIRSHIFT  (EVDEV_IOC_SIZESHIFT + EVDEV_IOC_SIZEBITS)
-#define EVDEV_IOC_NONE  0U
-#define EVDEV_IOC_WRITE 1U
-#define EVDEV_IOC_READ  2U
-#define EVDEV_IOC(dir, type, nr, size) \
-    (((dir) << EVDEV_IOC_DIRSHIFT) | ((type) << EVDEV_IOC_TYPESHIFT) | \
-     ((nr) << EVDEV_IOC_NRSHIFT) | ((size) << EVDEV_IOC_SIZESHIFT))
-#define EVDEV_IOC_TYPE(cmd) (((cmd) >> EVDEV_IOC_TYPESHIFT) & ((1 << EVDEV_IOC_TYPEBITS) - 1))
-#define EVDEV_IOC_NR(cmd)   (((cmd) >> EVDEV_IOC_NRSHIFT)   & ((1 << EVDEV_IOC_NRBITS) - 1))
-#define EVDEV_IOC_SIZE(cmd) (((cmd) >> EVDEV_IOC_SIZESHIFT) & ((1 << EVDEV_IOC_SIZEBITS) - 1))
-#define EVDEV_IOC_TYPE_E 'E'
+// Real Linux _IOC encoding, defined once in uapi/input.h (EVIOC*): sys_ioctl
+// forwards the whole 0x8000_xxxx family to the node's ioctl, so nothing else
+// intercepts them, and the numbers libinput sends match ours without a shared
+// Linux headers package.
 
 static int copy_out_str(void *arg, uint32_t size, const char *s) {
     if (!size || !validate_user_ptr(arg, size)) return -1;
@@ -247,9 +231,9 @@ static const uint8_t *ev_bits(const evdev_dev_t *d, uint8_t ev, uint32_t *len) {
 }
 
 static int evdev_ioctl_dev(evdev_dev_t *d, uint32_t cmd, void *arg) {
-    if (EVDEV_IOC_TYPE(cmd) != EVDEV_IOC_TYPE_E) return -1;
-    uint32_t nr = EVDEV_IOC_NR(cmd);
-    uint32_t sz = EVDEV_IOC_SIZE(cmd);
+    if (_IOC_TYPE(cmd) != 'E') return -1;
+    uint32_t nr = _IOC_NR(cmd);
+    uint32_t sz = _IOC_SIZE(cmd);
 
     switch (nr) {
         case 0x01: {                                    /* EVIOCGVERSION */
