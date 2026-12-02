@@ -19,6 +19,7 @@
  */
 
 #include <stdint.h>
+#include <stddef.h>   /* size_t: the ABI's name/_n helpers take it (freestanding-safe) */
 #include "input-event-codes.h"
 
 #ifdef __cplusplus
@@ -102,6 +103,90 @@ struct input_mask {
     uint64_t codes_ptr;
 };
 
+/*
+ * Force-feedback effect structures (needed by EVIOCSFF and by libevdev's FF
+ * API).  Layout is the evdev ABI.
+ */
+struct ff_replay {
+    uint16_t length;
+    uint16_t delay;
+};
+
+struct ff_trigger {
+    uint16_t button;
+    uint16_t interval;
+};
+
+struct ff_envelope {
+    uint16_t attack_length;
+    uint16_t attack_level;
+    uint16_t fade_length;
+    uint16_t fade_level;
+};
+
+struct ff_constant_effect {
+    int16_t level;
+    struct ff_envelope envelope;
+};
+
+struct ff_ramp_effect {
+    int16_t start_level;
+    int16_t end_level;
+    struct ff_envelope envelope;
+};
+
+struct ff_condition_effect {
+    uint16_t right_saturation;
+    uint16_t left_saturation;
+    int16_t  right_coeff;
+    int16_t  left_coeff;
+    uint16_t deadband;
+    int16_t  center;
+};
+
+struct ff_periodic_effect {
+    uint16_t waveform;
+    uint16_t period;
+    int16_t  magnitude;
+    int16_t  offset;
+    uint16_t phase;
+    struct ff_envelope envelope;
+    uint32_t custom_len;
+    int16_t *custom_data;
+};
+
+struct ff_rumble_effect {
+    uint16_t strong_magnitude;
+    uint16_t weak_magnitude;
+};
+
+struct ff_haptic_effect {
+    uint16_t hid_usage;
+    uint16_t vendor_id;
+    uint8_t  vendor_waveform_page;
+    uint16_t intensity;
+    uint16_t repeat_count;
+    uint16_t retrigger_period;
+};
+
+struct ff_effect {
+    uint16_t type;
+    int16_t  id;
+    uint16_t direction;
+    struct ff_trigger trigger;
+    struct ff_replay replay;
+    union {
+        struct ff_constant_effect  constant;
+        struct ff_ramp_effect      ramp;
+        struct ff_periodic_effect  periodic;
+        struct ff_condition_effect condition[2];
+        struct ff_rumble_effect    rumble;
+        struct ff_haptic_effect    haptic;
+    } u;
+};
+
+#define FF_CNT (FF_MAX + 1)
+
 #define EVIOCGVERSION       _IOR('E', 0x01, int)                 /* driver version */
 #define EVIOCGID            _IOR('E', 0x02, struct input_id)     /* device id */
 #define EVIOCGREP           _IOR('E', 0x03, unsigned int[2])     /* repeat settings */
@@ -122,6 +207,9 @@ struct input_mask {
 #define EVIOCGBIT(ev, len)  _IOC(_IOC_READ, 'E', 0x20 + (ev), len)
 #define EVIOCGABS(abs)      _IOR('E', 0x40 + (abs), struct input_absinfo)
 #define EVIOCSABS(abs)      _IOW('E', 0xc0 + (abs), struct input_absinfo)
+#define EVIOCSFF            _IOW('E', 0x80, struct ff_effect)
+#define EVIOCRMFF           _IOW('E', 0x81, int)
+#define EVIOCGEFFECTS       _IOR('E', 0x84, int)
 #define EVIOCGRAB           _IOW('E', 0x90, int)                 /* grab/release */
 #define EVIOCREVOKE         _IOW('E', 0x91, int)
 #define EVIOCGMASK          _IOR('E', 0x92, struct input_mask)
