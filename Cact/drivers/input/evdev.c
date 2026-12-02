@@ -321,6 +321,42 @@ static int _evdev_ioctl(void *p, uint32_t cmd, void *arg) {
 
 static devfs_driver_t drv_evdev = { .read = _evdev_read, .ioctl = _evdev_ioctl };
 
+// ── poll(2) readiness ──────────────────────────────────────────────────────
+// libinput drives every device through epoll, which learns readiness from the
+// node's poll op (Cact/fs/epoll/epoll.c calls poll_file_vfs).  devfs's own ops
+// table has no poll, so the evdev nodes carry their own: read/ioctl delegate to
+// the same driver through node->priv, and poll reports POLLIN while the ring
+// holds events (POLLOUT is always set — the device accepts no writes but must
+// not claim a spurious error).
+#define EVDEV_POLLIN  0x001
+#define EVDEV_POLLOUT 0x004
+
+static evdev_dev_t *evdev_of(struct vfs_node *node) {
+    devfs_entry_t *e = (devfs_entry_t *)node->priv;
+    return e ? (evdev_dev_t *)e->drv_priv : 0;
+}
+static int _ev_read(struct vfs_node *node, uint64_t off, uint32_t size, char *buf) {
+    return _evdev_read(evdev_of(node), off, size, buf);
+}
+static int _ev_write(struct vfs_node *node, uint64_t off, uint32_t size, char *buf) {
+    (void)node; (void)off; (void)size; (void)buf;
+    return -1;                                   /* event devices are read-only */
+}
+static int _ev_ioctl(struct vfs_node *node, uint32_t cmd, void *arg) {
+    return _evdev_ioctl(evdev_of(node), cmd, arg);
+}
+static int _ev_poll(struct vfs_node *node, uint32_t events) {
+    evdev_dev_t *d = evdev_of(node);
+    int rev = 0;
+    if (!d) return 0;
+    if ((events & EVDEV_POLLIN) && d->rd != d->wr) rev |= EVDEV_POLLIN;
+    if (events & EVDEV_POLLOUT) rev |= EVDEV_POLLOUT;
+    return rev;
+}
+static vfs_ops_t evdev_ops = {
+    .read = _ev_read, .write = _ev_write, .ioctl = _ev_ioctl, .poll = _ev_poll,
+};
+
 // Common device bring-up: identity plus the event-type bit every device has.
 static void dev_common(evdev_dev_t *d, const char *name, uint16_t product) {
     memset(d, 0, sizeof *d);
@@ -371,12 +407,20 @@ int evdev_init(void) {
     dev_mouse(&evdev_mouse);
     dev_tablet(&evdev_tablet);
 
-    if (!register_chrdev("input/event0", DEVFS_F_CHAR, &drv_evdev, &evdev_kbd) ||
-        !register_chrdev("input/event1", DEVFS_F_CHAR, &drv_evdev, &evdev_mouse) ||
-        !register_chrdev("input/event2", DEVFS_F_CHAR, &drv_evdev, &evdev_tablet)) {
+    devfs_entry_t *e0 = register_chrdev("input/event0", DEVFS_F_CHAR, &drv_evdev, &evdev_kbd);
+    devfs_entry_t *e1 = register_chrdev("input/event1", DEVFS_F_CHAR, &drv_evdev, &evdev_mouse);
+    devfs_entry_t *e2 = register_chrdev("input/event2", DEVFS_F_CHAR, &drv_evdev, &evdev_tablet);
+    if (!e0 || !e1 || !e2) {
         pr_warn("evdev: could not register /dev/input/eventN");
         return -1;
     }
+
+    // Swap in the poll-capable ops (devfs installed its own table, which has no
+    // .poll) so epoll on an event fd reports readiness.
+    e0->node.ops = &evdev_ops;
+    e1->node.ops = &evdev_ops;
+    e2->node.ops = &evdev_ops;
+
     pr_info("%s: /dev/input/event0..2 (keyboard, mouse, tablet) ready\n", "evdev");
     return 0;
 }
