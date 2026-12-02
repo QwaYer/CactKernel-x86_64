@@ -1333,6 +1333,19 @@ struct drm_mode_closefb {
 	__u32 pad;
 };
 
+/**
+ * struct drm_plane_size_hint - Plane size hints
+ * @width: The width of the plane in pixel
+ * @height: The height of the plane in pixel
+ *
+ * The plane SIZE_HINTS property blob contains an
+ * array of struct drm_plane_size_hint.
+ */
+struct drm_plane_size_hint {
+	__u16 width;
+	__u16 height;
+};
+
 #if defined(__cplusplus)
 }
 #endif
