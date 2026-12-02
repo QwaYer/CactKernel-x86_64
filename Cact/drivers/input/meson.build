@@ -10,6 +10,7 @@ kernel_libs += static_library('cact_input',
   files(
     'keyboard.c',
     'mouse.c',
+    'evdev.c',
   ),
   include_directories: cact_includes,
   implicit_include_directories: false,

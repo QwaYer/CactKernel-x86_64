@@ -11,6 +11,7 @@
 #include "klib.h"
 #include "keyboard.h"
 #include "tty.h"
+#include "evdev.h"
 #include "sync.h"
 #include "tick.h"
 
@@ -361,6 +362,13 @@ static void hid_process_keyboard(hid_priv_t *priv, hid_kbd_report_t *rep) {
     uint8_t shift = (rep->modifier & (HID_MOD_LSHIFT | HID_MOD_RSHIFT)) ? 1 : 0;
     uint8_t ctrl  = (rep->modifier & (HID_MOD_LCTRL  | HID_MOD_RCTRL))  ? 1 : 0;
     uint8_t alt   = (rep->modifier & (HID_MOD_LALT   | HID_MOD_RALT))   ? 1 : 0;
+
+    /* Mirror the report into the evdev queue (/dev/input/event0) before the
+     * console path below turns it into ASCII/CSI: libinput wants the raw key
+     * transitions, not the characters.  prev_kbd still holds the previous
+     * report here, so the diff is exactly this keystroke. */
+    evdev_hid_keyboard(rep->keycode, priv->prev_kbd.keycode,
+                       rep->modifier, priv->prev_kbd.modifier);
 
     /* Lock keys toggle on the press edge and drive the keyboard's indicator
      * LEDs.  They are only reported, not acted on, so Num/Scroll Lock change

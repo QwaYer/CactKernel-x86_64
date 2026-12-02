@@ -39,6 +39,7 @@ static int _rand_read(void *p, uint64_t o, uint32_t s, char *b) {
 devfs_driver_t drv_random = { .read=_rand_read, .write=_null_write };
 
 extern int keyboard_read_char(void);
+extern int evdev_init(void);
 
 // /dev/tty0 + /dev/ttyN are not devfs's business: the terminal driver owns its
 // devfs_driver_t and registers every VT node itself (Cact/drivers/tty/tty.c).
@@ -181,6 +182,11 @@ void devfs_devices_init(void) {
     // also publishes /dev/keyboard and /dev/mouse as compat symlinks.
     register_chrdev("input/keyboard", DEVFS_F_CHAR, &drv_keyboard, 0);
     register_chrdev("input/mouse",    DEVFS_F_CHAR, &drv_mouse,    0);
+
+    // Linux-compatible event devices (/dev/input/eventN) for libinput; the
+    // evdev core registers its own nodes, like the tty driver does.
+    evdev_init();
+
     register_chrdev("fb0",      DEVFS_F_CHAR, &drv_fb,       0);
 
     // /dev/firmrepo serves whatever GRUB handed over; report its size so a
