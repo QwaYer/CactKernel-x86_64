@@ -95,11 +95,12 @@ static uint32_t compute_image_crc32(const uint8_t *img, uint32_t total) {
 }
 
 /* ------------------------------------------------------------------ */
-/* Staging area for the localbinrepo image handed to us by GRUB.            */
+/* The localbinrepo image handed to us by GRUB, served in place out of */
+/* the reserved module RAM (no .bss copy).                             */
 /* ------------------------------------------------------------------ */
-static uint8_t  localbinrepo_stage[INITFS_MODBLOB_MAX_IMAGE];
-static uint32_t localbinrepo_size;
-static int      localbinrepo_ready;
+static const uint8_t *localbinrepo_stage;   /* the image, via the kernel direct map */
+static uint32_t       localbinrepo_size;
+static int            localbinrepo_ready;
 
 static const localbinrepo_hdr_t   *hdr_ptr(void) {
     return (const localbinrepo_hdr_t *)localbinrepo_stage;
@@ -141,22 +142,21 @@ static int validate_header(uint32_t size) {
 }
 
 int initfs_modblob_load(uint32_t phys_addr, uint32_t size) {
-    pr_debug("initfs: staging localbinrepo module from phys 0x%x (%u bytes)",
+    pr_debug("initfs: serving localbinrepo module in place from phys 0x%x (%u bytes)",
              (unsigned)phys_addr, (unsigned)size);
     if (!phys_addr || !size) {
         pr_err("initfs: no localbinrepo module supplied by bootloader\n");
         return -1;
     }
-    if (size > INITFS_MODBLOB_MAX_IMAGE) {
-        pr_err("initfs: localbinrepo image too large (0x%x > stage 0x%x)\n",
-               (unsigned)size, (unsigned)INITFS_MODBLOB_MAX_IMAGE);
-        return -2;
-    }
-
-    /* GRUB places the module in low physical memory.  We are still in
-     * flat protected mode without paging, so a plain memcpy works. */
-    memcpy(localbinrepo_stage, (const void *)(uintptr_t)phys_addr, size);
-    localbinrepo_size = size;
+    /* GRUB places the module in low physical memory; pmm_reserve_boot_images()
+     * keeps that RAM reserved for the whole boot, and /dev/localbinrepo already
+     * serves it in place, so there is no need — nor a size cap — to copy it.
+     * Address it through the kernel direct map, the way the framebuffer and every
+     * kalloc'd frame are: that VA is the same under the bootstrap page tables and
+     * the real map init_paging() installs, so a pointer taken here (the boot font
+     * keeps its blob pointer, for one) stays valid across the switch. */
+    localbinrepo_stage = (const uint8_t *)vmm_p2v(phys_addr);
+    localbinrepo_size  = size;
 
     int rc = validate_header(size);
     if (rc != 0) {

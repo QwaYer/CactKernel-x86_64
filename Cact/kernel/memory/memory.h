@@ -67,10 +67,10 @@ uint32_t cact_mmio_window_base(void);               /* rust_mm: pmm.rs */
 
 /* Hard reservation floor: nothing below RESERVED_END is given to kalloc() or
  * the heap, whatever the boot reservation turns out to be.  It clears the
- * whole kernel image including the localbinrepo staging buffer in .bss
- * (INITFS_MODBLOB_MAX_IMAGE, 24 MiB) *and* the low user VA region
+ * whole kernel image *and* the low user VA region
  * (USER_HEAP_START … the reachable brk end, i.e. the ELF image + heap), which
- * overlaps the reservation. */
+ * overlaps the reservation.  (The localbinrepo image is no longer staged in
+ * .bss — it is served in place from the reserved module RAM.) */
 #define RESERVED_END (512u * 1024u * 1024u)
 
 #define PAGE_PRESENT 0x1
