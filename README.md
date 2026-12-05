@@ -15,6 +15,8 @@
   Low-level code in <strong>C</strong> and <strong>NASM</strong>; the <strong>physical/virtual memory manager</strong>, <strong>MLFQ scheduler</strong> with <strong>threads + futex</strong>, <strong>synchronization primitives</strong>, the <strong>energy (C-state) + SMP governor</strong>, <strong>TLS 1.3 (Rustls)</strong>, <strong>ECDSA P-256 module signing</strong>, the <strong>TCP/UDP/DNS stack (smoltcp)</strong>, the in-kernel <strong>802.11 station engine</strong>, the <strong>DRM/KMS core</strong>, and the <strong>VFS</strong> live in <strong>Rust</strong> crates <code>cact_mm</code>, <code>sched</code>, <code>cact_sync</code>, <code>cact_crypto</code> (vendored <code>rustls</code>/<code>webpki</code>), <code>cact_net</code>, <code>cact80211</code>, <code>cact_drm</code>, and <code>cact_vfs</code>.
 </p>
 
+> **Architecture & subsystem docs:** [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) — the layered map, the Rust crate graph, the boot sequence and an index of every subsystem README. An interactive HTML version is at [`docs/architecture.html`](docs/architecture.html).
+
 ---
 
 ## 📊 Stats
@@ -33,7 +35,7 @@
 | **Wi-Fi** | In-kernel **802.11 STA engine** `cact80211` (Rust): scan, open auth/assoc, 802.11↔802.3 datapath, software CCMP; `wljoin` = userspace WPA2 supplicant; `/dev/wlan0` ABI (`CACT_WLANCTL_*` 0x3F00) |
 | **Loopback** | `lo` 127.0.0.1/8 is always present — the only interface when no NIC is loaded, else a second address on the NIC |
 | **GPU / DRM / KMS** | In-tree Rust `cact_drm` core (`Cact/drivers/gpu`): GEM on memfd, dumb buffers, mmap, atomic modeset, planes, cursors, PRIME, syncobj, events; `/dev/dri/cardN` + `renderDN`; display drivers out-of-tree as **`.cctk`** |
-| **ext4** | Out-of-tree **`.cctk`** module (`EXT4-for-Cact-x86_32`) — read/write, inode operations |
+| **ext4** | Out-of-tree **`.cctk`** module (`EXT4-for-Cact-x86_64`) — read/write, inode operations |
 | **TLS 1.3** | Rustls-based, in-kernel |
 | **Task struct** | 80 bytes; thread state lives in `ProcMeta`/`ProcShared` |
 
@@ -45,9 +47,9 @@ CactKernel is one piece of a larger workspace. Typical pieces:
 
 | Component | Role |
 |-----------|------|
-| **[CactLib-x86_32](https://github.com/QwaYer/CactLibc-x86_32)** | Userspace **`clibc.so`** (plus the **`ld.so`** dynamic linker). Every `SYS_*` number must match the kernel’s [`syscalls.h`](Cact/kernel/core/syscall/syscalls.h) and `ioctl_abi.h`. After any syscall change: rebuild libc and **re-link all ELFs** (init, shell, demos). |
-| **[LocalRepoCactOS](../LocalRepoCactOS-x86_32)** | Builds relocatable **`.cctk`** PCI modules, stages ELF binaries under **`lib/bin/`**, and packs a single GRUB module **`localbinrepo.img`**. GRUB loads it as `module2 /boot/localbinrepo.img localbinrepo` (see [`grub.cfg`](grub.cfg)). |
-| **[`CactBridge-x86/build.py`](../CactBridge-x86/build.py)** | One-shot: rebuilds every sibling (drivers → **`localbinrepo.img`** → kernel) and packs the bootable **`build/cact-non-gui.iso`** / **`cact-gui.iso`**; **`--run`** boots it in QEMU (the empty **ext4** disk is created by [`build_disk.sh`](build_disk.sh) on first run). |
+| **[CactLib-x86_64](https://github.com/QwaYer/CactLibc-x86_64)** | Userspace **`clibc.so`** (plus the **`ld.so`** dynamic linker). Every `SYS_*` number must match the kernel’s [`syscalls.h`](Cact/kernel/core/syscall/syscalls.h) and `ioctl_abi.h`. After any syscall change: rebuild libc and **re-link all ELFs** (init, shell, demos). |
+| **[LocalRepoCactOS](../LocalRepoCactOS-x86_64)** | Builds relocatable **`.cctk`** PCI modules, stages ELF binaries under **`lib/bin/`**, and packs a single GRUB module **`localbinrepo.img`**. GRUB loads it as `module2 /boot/localbinrepo.img localbinrepo` (see [`grub.cfg`](grub.cfg)). |
+| **[`CactBridge-x86_64/build.py`](../CactBridge-x86_64/build.py)** | One-shot: rebuilds every sibling (drivers → **`localbinrepo.img`** → kernel) and packs the bootable **`build/cact-non-gui.iso`** / **`cact-gui.iso`**; **`--run`** boots it in QEMU (the empty **ext4** disk is created by [`build_disk.sh`](build_disk.sh) on first run). |
 
 **Why `localbinrepo` exists:** the kernel copies the Multiboot2 "localbinrepo" module into a large **`.bss`** staging buffer **before paging** (`initfs_modblob_load`). At runtime, **binfs / sbinfs / libfs / usrfs** overlay files from that archive on top of ext4 (e.g. **`/usr/bin/init`**, **`/usr/lib/clibc.so`**, optional **`/usr/lib/modules/*.cctk`** drivers), and the bare **`/bin`, `/sbin`, `/lib`** are symlinks into **`/usr`**. PCI dynamic loading reads ET_REL blobs from the same archive. All modules are verified with an **ECDSA P-256** signature against the kernel's embedded public key (plus a ksym-ABI `vermagic`) before loading.
 
@@ -58,8 +60,8 @@ The **`netdrvrepo`** module is a **third** archive (`netdrvrepo.tar.zst`, `Netwo
 From the workspace root (QEMU-oriented full rebuild):
 
 ```sh
-python3 CactBridge-x86/build.py --non-gui-iso      # full ISO (+ QEMU with --run)
-# Kernel only (expects ../LocalRepoCactOS-x86_32/localbinrepo.img already packed):
+python3 CactBridge-x86_64/build.py --non-gui-iso      # full ISO (+ QEMU with --run)
+# Kernel only (expects ../LocalRepoCactOS-x86_64/localbinrepo.img already packed):
 cd CactKernel-x86_64 && meson setup build-meson --cross-file cross/x86_64-cact-clang.ini && ninja -C build-meson
 ```
 
@@ -71,7 +73,7 @@ Hardware-focused ISO without relying on a root disk layout: `meson configure bui
 
 **Recommended — full workspace**
 
-Use sibling **[CactOS-x86_32](https://github.com/QwaYer/CactOS-x86_32)**: from the common parent directory run **`ninja -C CactOS-x86_32/build-meson stage`** (or **`… iso`**) — **CactOS** drives **CactLibc**, user programs, **LocalRepoCactOS**, this kernel, and **CactBridge**.
+Use sibling **[CactOS-x86_64](https://github.com/QwaYer/CactOS-x86_64)**: from the common parent directory run **`ninja -C CactOS-x86_64/build-meson stage`** (or **`… iso`**) — **CactOS** drives **CactLibc**, user programs, **LocalRepoCactOS**, this kernel, and **CactBridge**.
 
 **Standalone — this repository**
 
@@ -83,7 +85,7 @@ Use sibling **[CactOS-x86_32](https://github.com/QwaYer/CactOS-x86_32)**: from t
 | `nasm` | Multiboot2 entry + interrupt stubs |
 | `ld -m elf_x86_64` | GNU binutils — the default linker (`-Dlinker=lld` works once `BLOCK(4K)` leaves `linker.ld`) |
 | `meson` + `ninja` | Drive the build; every source directory owns a `meson.build` |
-| `cargo +nightly` | Builds the kernel Rust graph — `cact_mm`, `sched`, `cact_drm`, `cact_net`, `cact80211`, `cact_vfs`, `cact_crypto`/`cact_hmac_ffi` — as rlibs with **`-Z build-std=core,alloc,compiler_builtins`** and the **`x86_64-cact`** JSON target |
+| `cargo +nightly` | Builds the kernel Rust graph — `cact_mm`, `sched`, `cact_drm`, `cact_net`, `cact80211`, `cact_vfs`, `cact_crypto` — as rlibs with **`-Z build-std=core,alloc,compiler_builtins`** and the **`x86_64-cact`** JSON target |
 | `grub-mkrescue` + `xorriso` | produces **`build-meson/cact.iso`** |
 | `qemu-img`, `mkfs.ext4`, `e2fsck` | For [`build_disk.sh`](build_disk.sh) |
 
@@ -107,7 +109,7 @@ Useful options: `-Dkern_debug=true` (`-g -Og`, for GDB), `-Dlinker=ld|lld`, `-Dl
 **ISO with bundled `localbinrepo.img` (`iso-full`)**
 
 ```sh
-meson configure build-meson -Dlocal_repo=../LocalRepoCactOS-x86_32
+meson configure build-meson -Dlocal_repo=../LocalRepoCactOS-x86_64
 ninja -C build-meson iso-full   # signs localbinrepo.img via tools/cact_sign_localbinrepo.py
 ```
 
@@ -145,7 +147,7 @@ absent.
 generates `cact_build_time.c` on every build (`custom_target`, `build_always_stale`),
 so the banner reports the actual build time instead of the last `meson setup`.
 
-**Final link** (simplified): all C objects + the kernel's single Rust archive **`libcact_kernel.a`** (built by `Cact/kernel/kernel_rust`) — every kernel Rust crate is an rlib pulled into it: **`cact_mm`** (PMM/VMM/brk/mmap/memfd), **`sched`** (MLFQ, threads, futex, energy governor, SMP), **`cact_net`** (smoltcp, virtio PHY shim, ICMP, ARP, DNS resolver, TCP/UDP socket glue, loopback), **`cact80211`** (the in-kernel 802.11 station engine), **`cact_drm`**/**KMS**, **`cact_vfs`**, **`cact_crypto`** (the vendored **rustls**/**webpki** provider), and **`cact_hmac_ffi`** (HMAC/HKDF behind `/dev/crypto`). Loadable-module ECDSA verification lives in C (`Cact/kernel/elf/mod_tag.c`) and calls the `cact_crypto` verifier. Link script: [`linker.ld`](linker.ld) with **`-z noexecstack`**.
+**Final link** (simplified): all C objects + the kernel's single Rust archive **`libcact_kernel.a`** (built by `Cact/kernel/kernel_link`) — every kernel Rust crate is an rlib pulled into it: **`cact_mm`** (PMM/VMM/brk/mmap/memfd), **`sched`** (MLFQ, threads, futex, energy governor, SMP), **`cact_net`** (smoltcp, virtio PHY shim, ICMP, ARP, DNS resolver, TCP/UDP socket glue, loopback), **`cact80211`** (the in-kernel 802.11 station engine), **`cact_drm`**/**KMS**, **`cact_vfs`**, **`cact_crypto`** (the vendored **rustls**/**webpki** provider, plus HMAC/HKDF behind `/dev/crypto`). Loadable-module ECDSA verification lives in C (`Cact/kernel/elf/mod_tag.c`) and calls the `cact_crypto` verifier. Link script: [`linker.ld`](linker.ld) with **`-z noexecstack`**.
 
 Optional: `meson configure build-meson -Dkern_debug=true` for richer symbols; QEMU GDB: see [`run_qemu.sh`](run_qemu.sh).
 
@@ -182,7 +184,7 @@ CactKernel-x86_64/
 │   │   ├── usb/         xhci + HID + hub
 │   │   ├── video/       framebuffer console, PSF2 font parser, PAT WC + shadow blit
 │   │   └── zstd/        kernel zstd decompressor (firmware `.zst` blobs)
-│   ├── crypto/          vendored rustls + webpki, cact_crypto provider, cact_hmac_ffi, modsign key
+│   ├── crypto/          vendored rustls + webpki, cact_crypto provider, modsign key
 │   ├── fs/
 │   │   ├── rust_vfs/    Rust VFS core, struct file, dcache, generic page cache, pipe
 │   │   ├── vfs/         C filesystem implementations — devfs, procfs, mntfs, etcfs, tmpfs,
@@ -196,6 +198,7 @@ CactKernel-x86_64/
 │       ├── wireless/    cact80211 — in-kernel 802.11 STA engine (scan/auth/assoc/datapath/CCMP)
 │       ├── socket/      socket VFS node type (impl under kernel/core/syscall/sock/)
 │       └── protocols/   C TCP/UDP metadata headers kept for the module ABI
+├── docs/                 # ARCHITECTURE.md + architecture.html + per-subsystem README index
 ├── meson.build
 ├── VERSION
 ├── linker.ld
@@ -396,7 +399,7 @@ deeply each core may idle:
 
 | Area | Components | Notes |
 |------|------------|-------|
-| **Block** | blkdev, page cache, **partition scan** (MBR/GPT) | The block layer is in-tree (`BLKDEV_MAX_DISKS` 8, 16 partitions/disk); the **AHCI**/**NVMe** drivers themselves ship as **`.cctk`** (sibling repos, `AHCI-for-Cact-x86_32` / `NVMe-for-Cact-x86_32`) |
+| **Block** | blkdev, page cache, **partition scan** (MBR/GPT) | The block layer is in-tree (`BLKDEV_MAX_DISKS` 8, 16 partitions/disk); the **AHCI**/**NVMe** drivers themselves ship as **`.cctk`** (sibling repos, `AHCI-for-Cact-x86_64` / `NVMe-for-Cact-x86_64`) |
 | **USB** | xHCI, HID, hub | ~32 KiB host stack (USB 3.x); root-port and hub hotplug run in dedicated tasks — PS/2 removed in 2.0 |
 | **Input** | USB HID keyboard & mouse | Software key repeat (SET_IDLE(0)) and indicator LEDs (Num/Caps/Scroll) |
 | **Video** | Linear FB 32 bpp, PSF2 console font from localbinrepo (`/usr/share/consolefont.psf`, ×2 scale), PAT WC + WB shadow blit | |
@@ -410,7 +413,7 @@ deeply each core may idle:
 | **Network** | **virtio-net** (`.cctk`); in-kernel **802.11** engine (`cact80211`) for Wi-Fi radios | Default NIC under QEMU; other NICs packaged as **`.cctk`** (e.g. Marvell **Yukon**); **RT3070** USB Wi-Fi via the `RT2800USB` module, whose driver is now a *dumb radio* |
 | **ACPI** | ACPICA — RSDP, MADT, FADT, APIC table parsing, `_CST` C-states, power (S5/reset) and **S3 suspend/resume** | Since 2.0 |
 
-All out-of-tree PCI drivers register their interrupt through the kernel's **`msidev_register()`** — **MSI-X** when the device offers it, otherwise a single **MSI** message — instead of PIC IRQ lines; per-machine exceptions live under `Cact/drivers/quirks/`. Extra PCI drivers live in **`*-for-Cact-x86_32`** repositories; **`ninja -C CactOS-x86_32/build-meson drivers`** (workspace integrator) installs them into **`LocalRepoCactOS-x86_32/lib/`** and packs **`localbinrepo.img`**.
+All out-of-tree PCI drivers register their interrupt through the kernel's **`msidev_register()`** — **MSI-X** when the device offers it, otherwise a single **MSI** message — instead of PIC IRQ lines; per-machine exceptions live under `Cact/drivers/quirks/`. Extra PCI drivers live in **`*-for-Cact-x86_64`** repositories; **`ninja -C CactOS-x86_64/build-meson drivers`** (workspace integrator) installs them into **`LocalRepoCactOS-x86_64/lib/`** and packs **`localbinrepo.img`**.
 
 ---
 
@@ -483,8 +486,8 @@ device to register publishes **`/dev/dri/cardN`** (mode `0600`) and
 
 Display drivers ship out-of-tree as **`.cctk`** modules bound by PCI
 vendor/device ID — **virtio-gpu** (QEMU `-device virtio-vga`,
-[`Virtio-gpu-for-Cact-x86_32`](../Virtio-gpu-for-Cact-x86_32)) and **Intel UHD
-630** ([`Intel-GPU-for-Cact-x86_32`](../Intel-GPU-for-Cact-x86_32): bind, EDID,
+[`Virtio-gpu-for-Cact-x86_64`](../Virtio-gpu-for-Cact-x86_64)) and **Intel UHD
+630** ([`Intel-GPU-for-Cact-x86_64`](../Intel-GPU-for-Cact-x86_64): bind, EDID,
 linear scanout, vblank IRQ, hardware cursor) — and nothing is auto-loaded:
 `/dev/dri` appears only once userspace loads one.
 
@@ -494,7 +497,7 @@ linear scanout, vblank IRQ, hardware cursor) — and nothing is auto-loaded:
 
 | FS | Status | Notes |
 |----|--------|-------|
-| **ext4** | Active (**`.cctk`**) | Out-of-tree module ([`EXT4-for-Cact-x86_32`](https://github.com/QwaYer/EXT4-for-Cact-x86_32)) — read/write, inodes; loaded from **localbinrepo** |
+| **ext4** | Active (**`.cctk`**) | Out-of-tree module ([`EXT4-for-Cact-x86_64`](https://github.com/QwaYer/EXT4-for-Cact-x86_64)) — read/write, inodes; loaded from **localbinrepo** |
 | **VFS** | Active | Up to **`VFS_MOUNT_MAX` (32)** simultaneous mount points, symlink pool with **ELOOP** detection, `rwx` permission bits, `struct file` with fd table |
 | **devfs** | Active | Device nodes as VFS files |
 | **procfs** | Active | e.g. `/proc/cmd`, `meminfo`, module listings |
@@ -642,7 +645,7 @@ The call trace walks the EBP chain and resolves addresses via the per-task ELF s
 
 The kernel only traps for 15 syscalls; everything else is a **VFS-node service**. A process `open()`s a node and issues `ioctl`/`read`/`write` on it.
 
-Authoritative ABI headers: [`syscalls.h`](Cact/kernel/core/syscall/syscalls.h) (15 trap numbers) and [`ioctl_abi.h`](Cact/kernel/core/syscall/ioctl_abi.h) (every relay command/protocol struct) — both must stay byte-for-byte in sync with **[CactLib `syscall.h`](https://github.com/QwaYer/CactLibc-x86_32/blob/main/include/syscall.h)**.
+Authoritative ABI headers: [`syscalls.h`](Cact/kernel/core/syscall/syscalls.h) (15 trap numbers) and [`ioctl_abi.h`](Cact/kernel/core/syscall/ioctl_abi.h) (every relay command/protocol struct) — both must stay byte-for-byte in sync with **[CactLib `syscall.h`](https://github.com/QwaYer/CactLibc-x86_64/blob/main/include/syscall.h)**.
 
 Syscall dispatch uses **`SYSCALL`/`SYSRET`** (long mode has no `SYSENTER`, and the legacy **`int 0x80`** path is gone): entry point in `LSTAR`, selectors in `STAR`, rflags mask in `SFMASK`, per-CPU kernel stack via `swapgs` (see [`syscall_entries.asm`](Cact/kernel/core/syscall_entries.asm), `cpu_syscall_mech_*` in [`cpudev.c`](Cact/kernel/cpudev/cpudev.c)). The kernel's `rax`/`rdi`/`rsi`/`rdx` convention is the AMD64 one; many syscalls take a **`struct syscall_frame*`** (full register snapshot) in the dispatcher — see [`mod.c`](Cact/kernel/core/syscall/mod.c) `_needs_frame()`.
 
@@ -681,6 +684,6 @@ Identity/process info: `/proc/self/info`; cwd: `/proc/self/cwd`; time: `/proc/ti
 
 <p align="center">
   <strong>Developer:</strong> <a href="https://github.com/QwaYer">QwaYer</a>
-  &nbsp;·&nbsp; <strong>libc:</strong> <a href="https://github.com/QwaYer/CactLibc-x86_32">CactLib-x86_32</a>
-  &nbsp;·&nbsp; <strong>OS:</strong> <a href="https://github.com/QwaYer/CactOS-x86_32">CactOS-x86_32</a>
+  &nbsp;·&nbsp; <strong>libc:</strong> <a href="https://github.com/QwaYer/CactLibc-x86_64">CactLib-x86_64</a>
+  &nbsp;·&nbsp; <strong>OS:</strong> <a href="https://github.com/QwaYer/CactOS-x86_64">CactOS-x86_64</a>
 </p>

@@ -6,11 +6,11 @@ or a VFS-node ioctl will do.
 
 ## Building
 
-Requirements: `clang` with `-m32`, GNU `binutils`, `meson`, `ninja`, `cargo`
+Requirements: `clang` with `-m64`, GNU `binutils`, `meson`, `ninja`, `cargo`
 (nightly, for the Rust crates), and `grub-mkrescue` + `xorriso` for the ISO.
 
 ```sh
-meson setup build-meson --cross-file cross/i686-cact-clang.ini
+meson setup build-meson --cross-file cross/x86_64-cact-clang.ini
 ninja -C build-meson            # kernel.bin + cact.iso
 ninja -C build-meson iso-full   # cact-full.iso, with localbinrepo.img
 ninja -C build-meson clean
@@ -50,7 +50,7 @@ topology, VFS helpers) live in **`../Kernel-Unit-Tests-for-Cact`** — run
 so the tests cannot drift.
 
 End to end, the gate is a headless boot: **`ninja -C build-meson check`** boots
-`CactBridge-x86/build/cact-non-gui.iso` under QEMU with no display, checks the
+`CactBridge-x86_64/build/cact-non-gui.iso` under QEMU with no display, checks the
 ksym vermagic against the signer, greps COM1, and exits non-zero on any
 failure. Reboot after any userspace change: `/bin` and `/sbin` come from the
 localbinrepo image, not the working tree. Kernel output goes to COM1, which
